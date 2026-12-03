@@ -15,6 +15,8 @@ import { assertSameOrigin } from "@/lib/security/origin";
 
 export type LoginState = { message?: string };
 
+const failurePruneProbability = 0.05;
+
 export async function loginAction(
   _previous: LoginState,
   formData: FormData
@@ -26,6 +28,10 @@ export async function loginAction(
   const password = String(formData.get("password") ?? "");
   if (!password) return { message: "Enter the owner password." };
   const result = await loginOwner(password, await loginThrottleKey());
+  // A distributed attacker creates one throttle row per address while the
+  // owner may not log in for weeks, so prune occasionally on failures too.
+  if (!result.ok && Math.random() < failurePruneProbability)
+    await pruneExpiredAuthStateQuietly();
   if (!result.ok)
     return {
       message:
