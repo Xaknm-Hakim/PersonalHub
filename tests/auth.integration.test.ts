@@ -127,6 +127,52 @@ describe("single-owner authentication", () => {
   });
 });
 
+describe("login throttling under concurrency", () => {
+  beforeEach(clearSecurityData);
+
+  it("cannot be bypassed by a burst of parallel wrong-password attempts", async () => {
+    await bootstrapOwner("correct horse battery staple");
+    const results = await Promise.all(
+      Array.from({ length: 20 }, () =>
+        loginOwner("wrong password", "burst-client")
+      )
+    );
+    const verified = results.filter(
+      (result) => !result.ok && result.reason === "INVALID_CREDENTIALS"
+    );
+    expect(verified).toHaveLength(5);
+    expect(
+      results.filter((result) => !result.ok && result.reason === "RATE_LIMITED")
+    ).toHaveLength(15);
+    // While blocked, even the correct password is refused without verification.
+    expect(
+      await loginOwner("correct horse battery staple", "burst-client")
+    ).toEqual({ ok: false, reason: "RATE_LIMITED" });
+    // Other clients are unaffected.
+    expect(
+      await loginOwner("correct horse battery staple", "other-client")
+    ).toMatchObject({ ok: true });
+  });
+
+  it("starts a fresh window after the failure window expires", async () => {
+    await bootstrapOwner("correct horse battery staple");
+    for (let attempt = 0; attempt < 4; attempt++)
+      await loginOwner("wrong password", "slow-client");
+    await prisma.loginThrottle.updateMany({
+      data: { windowStart: new Date(Date.now() - 16 * 60 * 1000) }
+    });
+    for (let attempt = 0; attempt < 5; attempt++)
+      expect(await loginOwner("wrong password", "slow-client")).toEqual({
+        ok: false,
+        reason: "INVALID_CREDENTIALS"
+      });
+    expect(await loginOwner("wrong password", "slow-client")).toEqual({
+      ok: false,
+      reason: "RATE_LIMITED"
+    });
+  });
+});
+
 describe("owner API tokens", () => {
   beforeEach(clearSecurityData);
 

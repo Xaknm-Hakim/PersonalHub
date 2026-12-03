@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import {
   generateSessionToken,
@@ -43,41 +44,54 @@ export async function bootstrapOwner(password: string) {
   }
 }
 
-async function activeThrottle(key: string, now: Date) {
-  const throttle = await prisma.loginThrottle.findUnique({ where: { key } });
-  return Boolean(throttle?.blockedUntil && throttle.blockedUntil > now);
-}
+type ThrottleRow = { failureCount: number; blockedUntil: Date | null };
 
-async function recordFailure(key: string, now: Date) {
-  await prisma.$transaction(async (database) => {
-    const existing = await database.loginThrottle.findUnique({
-      where: { key }
-    });
-    const inWindow =
-      existing &&
-      now.getTime() - existing.windowStart.getTime() < throttleWindowMs;
-    const failureCount = inWindow ? existing.failureCount + 1 : 1;
-    await database.loginThrottle.upsert({
-      where: { key },
-      create: {
-        key,
-        windowStart: now,
-        failureCount,
-        blockedUntil:
-          failureCount >= maximumFailures
-            ? new Date(now.getTime() + throttleBlockMs)
-            : null
-      },
-      update: {
-        windowStart: inWindow ? existing.windowStart : now,
-        failureCount,
-        blockedUntil:
-          failureCount >= maximumFailures
-            ? new Date(now.getTime() + throttleBlockMs)
-            : null
-      }
-    });
-  });
+/**
+ * Atomically reserves one login attempt for a client key before the password
+ * is checked. A single upsert serializes concurrent attempts on the row lock,
+ * so a burst of parallel requests cannot all pass a separate "is blocked?"
+ * read before any failure is recorded.
+ *
+ * - An active block is returned unchanged (attempts during a block are refused
+ *   without extending it and without verifying the password).
+ * - An expired window or an expired block starts a fresh window.
+ * - Otherwise the attempt is counted, and exceeding the limit starts a block.
+ *
+ * A successful login deletes the key, so the owner is never penalised for
+ * attempts that preceded a correct password.
+ */
+async function reserveLoginAttempt(key: string, now: Date) {
+  // Prisma stores DateTime as UTC in "timestamp without time zone" columns.
+  // Convert explicitly so the comparison never depends on the session TimeZone.
+  const utc = (value: Date) =>
+    Prisma.sql`(CAST(${value.toISOString()} AS timestamptz) AT TIME ZONE 'UTC')`;
+  const current = utc(now);
+  const windowStartedBefore = utc(new Date(now.getTime() - throttleWindowMs));
+  const blockUntil = utc(new Date(now.getTime() + throttleBlockMs));
+  const rows = await prisma.$queryRaw<ThrottleRow[]>`
+    INSERT INTO "LoginThrottle" ("key", "windowStart", "failureCount", "blockedUntil", "updatedAt")
+    VALUES (${key}, ${current}, 1, NULL, ${current})
+    ON CONFLICT ("key") DO UPDATE SET
+      "windowStart" = CASE
+        WHEN "LoginThrottle"."blockedUntil" > ${current} THEN "LoginThrottle"."windowStart"
+        WHEN "LoginThrottle"."blockedUntil" IS NOT NULL
+          OR "LoginThrottle"."windowStart" <= ${windowStartedBefore} THEN ${current}
+        ELSE "LoginThrottle"."windowStart" END,
+      "failureCount" = CASE
+        WHEN "LoginThrottle"."blockedUntil" > ${current} THEN "LoginThrottle"."failureCount"
+        WHEN "LoginThrottle"."blockedUntil" IS NOT NULL
+          OR "LoginThrottle"."windowStart" <= ${windowStartedBefore} THEN 1
+        ELSE "LoginThrottle"."failureCount" + 1 END,
+      "blockedUntil" = CASE
+        WHEN "LoginThrottle"."blockedUntil" > ${current} THEN "LoginThrottle"."blockedUntil"
+        WHEN "LoginThrottle"."blockedUntil" IS NOT NULL
+          OR "LoginThrottle"."windowStart" <= ${windowStartedBefore} THEN NULL
+        WHEN "LoginThrottle"."failureCount" + 1 > ${maximumFailures} THEN ${blockUntil}
+        ELSE NULL END,
+      "updatedAt" = ${current}
+    RETURNING "failureCount", "blockedUntil"`;
+  const row = rows[0];
+  return Boolean(row?.blockedUntil && row.blockedUntil > now);
 }
 
 export type LoginResult =
@@ -89,7 +103,7 @@ export async function loginOwner(
   throttleKey: string
 ): Promise<LoginResult> {
   const now = new Date();
-  if (await activeThrottle(throttleKey, now)) {
+  if (await reserveLoginAttempt(throttleKey, now)) {
     logEvent("warn", "login_rate_limited");
     return { ok: false, reason: "RATE_LIMITED" };
   }
@@ -100,7 +114,6 @@ export async function loginOwner(
     owner?.passwordHash ?? (await dummyPasswordHash)
   );
   if (!owner || password.length > 1024 || !valid) {
-    await recordFailure(throttleKey, now);
     logEvent("warn", "login_failed");
     return { ok: false, reason: "INVALID_CREDENTIALS" };
   }

@@ -1,8 +1,8 @@
-import { createHash } from "node:crypto";
 import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { AuthError } from "@/lib/auth/errors";
 import { revokeSession, validateSessionToken } from "@/lib/auth/owner";
+import { loginThrottleKeyFor } from "@/lib/security/client-ip";
 import { assertSameOrigin } from "@/lib/security/origin";
 
 export const sessionCookieName =
@@ -55,10 +55,5 @@ export async function clearCurrentSession() {
 }
 
 export async function loginThrottleKey() {
-  const requestHeaders = await headers();
-  const forwarded = trustProxy()
-    ? requestHeaders.get("x-forwarded-for")?.split(",")[0]?.trim()
-    : null;
-  const source = forwarded && forwarded.length <= 64 ? forwarded : "direct";
-  return createHash("sha256").update(source).digest("hex");
+  return loginThrottleKeyFor(await headers());
 }
