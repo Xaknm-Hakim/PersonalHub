@@ -2,6 +2,7 @@
 
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
+import { pruneExpiredAuthStateQuietly } from "@/lib/auth/maintenance";
 import { loginOwner } from "@/lib/auth/owner";
 import {
   clearCurrentSession,
@@ -33,6 +34,8 @@ export async function loginAction(
           : "The password is incorrect."
     };
   await setSessionCookie(result.token, result.expiresAt);
+  // Owner logins are rare, so this keeps auth tables bounded without a scheduler.
+  await pruneExpiredAuthStateQuietly();
   redirect("/");
 }
 
