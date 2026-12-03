@@ -28,9 +28,12 @@ type Task = {
 export function TaskForm({
   task,
   projects,
-  tags
+  tags,
+  cancelHref = "/tasks"
 }: {
   task: Task;
+  /** Where Cancel returns to; the tasks page passes its active filters. */
+  cancelHref?: string;
   projects: Item[];
   tags: Tag[];
 }) {
@@ -179,7 +182,7 @@ export function TaskForm({
         </Button>
         {task && (
           <Button asChild variant="outline">
-            <Link href="/tasks">Cancel</Link>
+            <Link href={cancelHref}>Cancel</Link>
           </Button>
         )}
       </div>

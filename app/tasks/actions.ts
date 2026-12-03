@@ -52,6 +52,9 @@ export async function quickCaptureTaskAction(
       title: value(form, "title"),
       dueDate: value(form, "dueDate")
     });
+    // Without this the task list on /tasks keeps showing stale results until
+    // the user reloads or navigates, which is where filters used to get lost.
+    revalidatePath("/tasks");
     return { ok: true, message: "Task added.", resultId: task.id };
   } catch (error) {
     return failure(error, form);

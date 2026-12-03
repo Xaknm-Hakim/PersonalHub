@@ -424,6 +424,174 @@ try {
     .first()
     .waitFor();
 
+  // Regression: task mutations, navigation and refresh keep active filters.
+  const filterMarker = `Filterable ${unique}`;
+  const filterForm = page.locator('form[aria-label="Task filters"]');
+  const quickForm = page.locator('form[aria-label="Quick task capture"]');
+  const taskFilterStorageKey = "personalhub:tasks:filters";
+  async function capture(title) {
+    await quickForm.locator('input[name="title"]').fill(title);
+    await quickForm.getByRole("button", { name: "Add task" }).click();
+    await page.getByRole("link", { name: title, exact: true }).waitFor();
+    await page.waitForLoadState("networkidle");
+  }
+  function assertFilterUrl({ edit } = {}) {
+    const url = new URL(page.url());
+    assert.equal(url.pathname, "/tasks");
+    assert.equal(url.searchParams.get("q"), filterMarker);
+    assert.equal(url.searchParams.get("status"), "todo");
+    assert.equal(url.searchParams.get("sort"), "title");
+    if (edit !== undefined) assert.equal(url.searchParams.has("edit"), edit);
+  }
+  async function assertFilterControls() {
+    assert.equal(
+      await filterForm.locator('input[name="q"]').inputValue(),
+      filterMarker
+    );
+    assert.equal(
+      await filterForm.locator('select[name="status"]').inputValue(),
+      "todo"
+    );
+    assert.equal(
+      await filterForm.locator('select[name="sort"]').inputValue(),
+      "title"
+    );
+  }
+  async function visibleFilterTasks() {
+    return page
+      .getByRole("link", { name: new RegExp(`^${filterMarker} `) })
+      .allTextContents();
+  }
+  await goto("/tasks");
+  await capture(`${filterMarker} gamma`);
+  await capture(`${filterMarker} alpha`);
+  await capture(`${filterMarker} beta`);
+  await filterForm.locator('input[name="q"]').fill(filterMarker);
+  await filterForm.locator('select[name="status"]').selectOption("todo");
+  await filterForm.locator('select[name="sort"]').selectOption("title");
+  await Promise.all([
+    page.waitForURL(/[?&]sort=title/),
+    filterForm.getByRole("button", { name: "Filter" }).click()
+  ]);
+  await page.waitForLoadState("networkidle");
+  assertFilterUrl();
+  assert.deepEqual(await visibleFilterTasks(), [
+    `${filterMarker} alpha`,
+    `${filterMarker} beta`,
+    `${filterMarker} gamma`
+  ]);
+
+  // Opening a task for editing keeps the filters in the URL and controls.
+  await Promise.all([
+    page.waitForURL(/[?&]edit=/),
+    page.getByRole("link", { name: `${filterMarker} alpha` }).click()
+  ]);
+  await page.getByRole("heading", { name: "Edit task" }).waitFor();
+  assertFilterUrl({ edit: true });
+  await assertFilterControls();
+
+  // Update.
+  const filterEditForm = page.locator('form:has(input[name="id"])').first();
+  await filterEditForm
+    .locator('input[name="title"]')
+    .fill(`${filterMarker} alpha edited`);
+  await filterEditForm.getByRole("button", { name: "Save task" }).click();
+  await page
+    .getByRole("link", { name: `${filterMarker} alpha edited` })
+    .waitFor();
+  await page.waitForLoadState("networkidle");
+  assertFilterUrl({ edit: true });
+  await assertFilterControls();
+
+  // Cancel returns to the filtered list.
+  await Promise.all([
+    page.waitForURL((url) => !url.searchParams.has("edit")),
+    filterEditForm.getByRole("link", { name: "Cancel" }).click()
+  ]);
+  assertFilterUrl({ edit: false });
+  await assertFilterControls();
+
+  // Complete: the task leaves the "todo" list, filters stay.
+  const betaCard = page
+    .getByRole("link", { name: `${filterMarker} beta` })
+    .locator("xpath=ancestor::div[contains(@class, 'rounded-lg')][1]");
+  await betaCard.getByRole("button", { name: "Complete" }).click();
+  await page
+    .getByRole("link", { name: `${filterMarker} beta` })
+    .waitFor({ state: "detached" });
+  await page.waitForLoadState("networkidle");
+  assertFilterUrl({ edit: false });
+  await assertFilterControls();
+
+  // Delete.
+  const gammaCard = page
+    .getByRole("link", { name: `${filterMarker} gamma` })
+    .locator("xpath=ancestor::div[contains(@class, 'rounded-lg')][1]");
+  await gammaCard.getByRole("button", { name: "Delete" }).click();
+  await gammaCard.getByRole("button", { name: "Confirm delete" }).click();
+  await page
+    .getByRole("link", { name: `${filterMarker} gamma` })
+    .waitFor({ state: "detached" });
+  await page.waitForLoadState("networkidle");
+  assertFilterUrl({ edit: false });
+  await assertFilterControls();
+
+  // Create through the full task form while filtered.
+  const createForm = page.locator('form:has(button:text-is("Create task"))');
+  await createForm.locator('input[name="title"]').fill(`${filterMarker} delta`);
+  await createForm.getByRole("button", { name: "Create task" }).click();
+  await page.getByRole("link", { name: `${filterMarker} delta` }).waitFor();
+  await page.waitForLoadState("networkidle");
+  assertFilterUrl({ edit: false });
+  await assertFilterControls();
+  assert.deepEqual(await visibleFilterTasks(), [
+    `${filterMarker} alpha edited`,
+    `${filterMarker} delta`
+  ]);
+
+  // Navigating away and back through the sidebar restores the filters.
+  await goto("/notes");
+  await Promise.all([
+    page.waitForURL(/\/tasks\?.*sort=title/),
+    page.getByRole("link", { name: "Tasks", exact: true }).first().click()
+  ]);
+  await page.waitForLoadState("networkidle");
+  assertFilterUrl({ edit: false });
+  await assertFilterControls();
+  assert.deepEqual(await visibleFilterTasks(), [
+    `${filterMarker} alpha edited`,
+    `${filterMarker} delta`
+  ]);
+
+  // A fresh load of bare /tasks restores them too.
+  await page.goto("/tasks");
+  await page.waitForURL(/\/tasks\?.*sort=title/);
+  await page.waitForLoadState("networkidle");
+  assertFilterUrl({ edit: false });
+  await assertFilterControls();
+
+  // Reset clears the URL, the controls and the saved preference.
+  await Promise.all([
+    page.waitForURL((url) => url.pathname === "/tasks" && url.search === ""),
+    filterForm.getByRole("link", { name: "Reset filters" }).click()
+  ]);
+  await page.waitForLoadState("networkidle");
+  assert.equal(
+    await page.evaluate(
+      (key) => localStorage.getItem(key),
+      taskFilterStorageKey
+    ),
+    null
+  );
+  assert.equal(await filterForm.locator('input[name="q"]').inputValue(), "");
+  assert.equal(
+    await filterForm.locator('select[name="status"]').inputValue(),
+    ""
+  );
+  await page.getByRole("link", { name: `${filterMarker} beta` }).waitFor();
+  await goto("/tasks");
+  assert.equal(new URL(page.url()).search, "");
+
   await goto("/notes");
   await page.locator('form input[name="title"]').first().fill(noteTitle);
   await page
