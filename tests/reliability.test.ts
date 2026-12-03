@@ -77,4 +77,25 @@ describe("server request error logging", () => {
     for (const secret of ["owner@example.com", "private", "phs1", "password"])
       expect(serialized).not.toContain(secret);
   });
+
+  it("logs guard rejections as warnings", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const { onRequestError } = await import("@/instrumentation");
+    const { AuthError } = await import("@/lib/auth/errors");
+    await onRequestError(
+      new AuthError("UNAUTHORIZED", 401, "Authentication is required."),
+      { path: "/", method: "POST", headers: {} },
+      {
+        routerKind: "App Router",
+        routePath: "/",
+        routeType: "action",
+        revalidateReason: undefined
+      }
+    );
+    expect(JSON.parse(log.mock.calls[0][0])).toMatchObject({
+      level: "warn",
+      event: "server_request_rejected",
+      errorType: "AuthError"
+    });
+  });
 });

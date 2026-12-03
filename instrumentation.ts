@@ -10,6 +10,8 @@ import { logEvent } from "@/lib/logging";
  * request path or query, headers, or body, because they can contain personal
  * data or credentials.
  */
+const expectedRejections = new Set(["AuthError", "OriginError"]);
+
 export const onRequestError: Instrumentation.onRequestError = (
   error,
   request,
@@ -23,12 +25,20 @@ export const onRequestError: Instrumentation.onRequestError = (
     /^[A-Za-z0-9_-]{1,64}$/.test(error.digest)
       ? error.digest
       : undefined;
-  logEvent("error", "server_request_error", {
-    errorType: error instanceof Error ? error.name : typeof error,
-    digest,
-    method: /^[A-Z]{3,7}$/.test(request.method) ? request.method : "OTHER",
-    routePath: context.routePath.slice(0, 200),
-    routeType: context.routeType,
-    routerKind: context.routerKind
-  });
+  const errorType = error instanceof Error ? error.name : typeof error;
+  // Authentication and origin rejections are expected outcomes of the
+  // application's own guards, not server faults.
+  const rejected = expectedRejections.has(errorType);
+  logEvent(
+    rejected ? "warn" : "error",
+    rejected ? "server_request_rejected" : "server_request_error",
+    {
+      errorType,
+      digest,
+      method: /^[A-Z]{3,7}$/.test(request.method) ? request.method : "OTHER",
+      routePath: context.routePath.slice(0, 200),
+      routeType: context.routeType,
+      routerKind: context.routerKind
+    }
+  );
 };
