@@ -54,7 +54,7 @@ Status semantics:
 - `422 VALIDATION_ERROR`: structurally or semantically invalid input;
 - `500 INTERNAL_ERROR`: safe generic internal failure.
 
-Every `/api/v1` response, including errors, uses `Cache-Control: no-store`. A `401` also includes `WWW-Authenticate: Bearer realm="PersonalHub"`.
+Every JSON `/api/v1` response, including errors, uses `Cache-Control: no-store` (the browser-only Google integration redirect routes are not part of this contract). A `401` also includes `WWW-Authenticate: Bearer realm="PersonalHub"`.
 
 ## External-client endpoints
 
@@ -138,15 +138,15 @@ v3.1 does not require these endpoints from Quickshell.
 
 Optional query parameters (empty values are ignored, unknown parameters are rejected with `422`):
 
-| Parameter   | Values                                                                      |
-| ----------- | --------------------------------------------------------------------------- |
-| `status`    | `todo`, `doing`, `done`, `cancelled`                                        |
-| `priority`  | `low`, `medium`, `high`, `urgent`                                           |
-| `q`         | case-insensitive search in title and description, at most 300 characters    |
-| `tagId`     | tag ID                                                                      |
-| `projectId` | project ID                                                                  |
-| `limit`     | 1–100; enables pagination (default page size 50 when only `cursor` is sent) |
-| `cursor`    | opaque `page.nextCursor` from the previous page                             |
+| Parameter   | Values                                                                                   |
+| ----------- | ---------------------------------------------------------------------------------------- |
+| `status`    | `todo`, `doing`, `done`, `cancelled`                                                     |
+| `priority`  | `low`, `medium`, `high`, `urgent`                                                        |
+| `q`         | case-insensitive search in title and description, at most 300 characters                 |
+| `tagId`     | tag ID (a malformed value returns `422`; before December 2026 it returned an empty list) |
+| `projectId` | project ID                                                                               |
+| `limit`     | 1–100; enables pagination (default page size 50 when only `cursor` is sent)              |
+| `cursor`    | opaque `page.nextCursor` from the previous page                                          |
 
 Order: due date ascending (no due date last), then newest created, then ID.
 

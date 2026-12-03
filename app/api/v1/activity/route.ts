@@ -36,7 +36,7 @@ export async function GET(request: Request) {
     const offset = decodeCursor(cursor);
     const size = Math.min(limit, maximumPageSize);
     const { items, page } = pageOf(
-      offset > activityMaximumOffset
+      offset >= activityMaximumOffset
         ? []
         : await activityFeed({
             offset,
@@ -49,7 +49,8 @@ export async function GET(request: Request) {
     );
     return okPage(items, {
       ...page,
-      nextCursor: offset + size > activityMaximumOffset ? null : page.nextCursor
+      nextCursor:
+        offset + size >= activityMaximumOffset ? null : page.nextCursor
     });
   } catch (error) {
     return apiError(error);
