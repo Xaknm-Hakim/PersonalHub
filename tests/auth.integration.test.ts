@@ -173,6 +173,55 @@ describe("login throttling under concurrency", () => {
   });
 });
 
+describe("login throttling with a non-UTC database session", () => {
+  beforeEach(clearSecurityData);
+  afterAll(async () => {
+    const [{ name }] = await prisma.$queryRaw<
+      { name: string }[]
+    >`SELECT current_database() AS name`;
+    await prisma.$executeRawUnsafe(`ALTER DATABASE "${name}" RESET timezone`);
+    await prisma.$disconnect();
+  });
+
+  it("blocks and expires correctly regardless of the session TimeZone", async () => {
+    const [{ name }] = await prisma.$queryRaw<
+      { name: string }[]
+    >`SELECT current_database() AS name`;
+    await prisma.$executeRawUnsafe(
+      `ALTER DATABASE "${name}" SET timezone TO 'Pacific/Kiritimati'`
+    );
+    // New connections pick up the database default.
+    await prisma.$disconnect();
+    const [{ zone }] = await prisma.$queryRaw<
+      { zone: string }[]
+    >`SELECT current_setting('TimeZone') AS zone`;
+    expect(zone).toBe("Pacific/Kiritimati");
+
+    await bootstrapOwner("correct horse battery staple");
+    for (let attempt = 0; attempt < 5; attempt++)
+      expect(await loginOwner("wrong password", "tz-client")).toEqual({
+        ok: false,
+        reason: "INVALID_CREDENTIALS"
+      });
+    expect(await loginOwner("wrong password", "tz-client")).toEqual({
+      ok: false,
+      reason: "RATE_LIMITED"
+    });
+    const row = await prisma.loginThrottle.findUniqueOrThrow({
+      where: { key: "tz-client" }
+    });
+    const blockMs = row.blockedUntil!.getTime() - Date.now();
+    expect(blockMs).toBeGreaterThan(4 * 60 * 1000);
+    expect(blockMs).toBeLessThanOrEqual(5 * 60 * 1000);
+    await prisma.loginThrottle.updateMany({
+      data: { blockedUntil: new Date(Date.now() - 1000) }
+    });
+    expect(
+      await loginOwner("correct horse battery staple", "tz-client")
+    ).toMatchObject({ ok: true });
+  });
+});
+
 describe("owner API tokens", () => {
   beforeEach(clearSecurityData);
 

@@ -2,7 +2,12 @@ import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { AuthError } from "@/lib/auth/errors";
 import { revokeSession, validateSessionToken } from "@/lib/auth/owner";
-import { loginThrottleKeyFor } from "@/lib/security/client-ip";
+import { logEvent } from "@/lib/logging";
+import {
+  clientIpSource,
+  loginThrottleKeyFor,
+  resolveClientIp
+} from "@/lib/security/client-ip";
 import { assertSameOrigin } from "@/lib/security/origin";
 
 export const sessionCookieName =
@@ -55,5 +60,11 @@ export async function clearCurrentSession() {
 }
 
 export async function loginThrottleKey() {
-  return loginThrottleKeyFor(await headers());
+  const requestHeaders = await headers();
+  const source = clientIpSource();
+  if (source !== "direct" && !resolveClientIp(requestHeaders, source))
+    // Every such request shares one throttle bucket, so a broken ingress header
+    // could let anyone throttle the owner. Make that visible.
+    logEvent("warn", "client_ip_unresolved", { source });
+  return loginThrottleKeyFor(requestHeaders);
 }
