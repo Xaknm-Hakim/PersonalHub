@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  clientIpDiagnostics,
   clientIpSource,
   loginThrottleKeyFor,
   resolveClientIp,
@@ -158,5 +159,38 @@ describe("login throttle keys", () => {
     expect(
       loginThrottleKeyFor(headers({ "x-forwarded-for": "bogus" }), behindProxy)
     ).toBe(direct);
+  });
+});
+
+describe("client IP diagnostics", () => {
+  it("reports header shape without any address", () => {
+    const facts = clientIpDiagnostics(
+      headers({
+        "x-forwarded-for": "198.51.100.9, 203.0.113.7",
+        "cf-connecting-ip": "203.0.113.7"
+      })
+    );
+    expect(facts).toEqual({
+      forwardedEntries: 2,
+      hasCfConnectingIp: true,
+      rightmostMatchesCfConnectingIp: true
+    });
+    expect(JSON.stringify(facts)).not.toMatch(/\d+\.\d+\.\d+\.\d+/);
+  });
+
+  it("detects an extra proxy hop appended after the client", () => {
+    expect(
+      clientIpDiagnostics(
+        headers({
+          "x-forwarded-for": "203.0.113.7, 10.0.0.5",
+          "cf-connecting-ip": "203.0.113.7"
+        })
+      ).rightmostMatchesCfConnectingIp
+    ).toBe(false);
+    expect(clientIpDiagnostics(headers({}))).toEqual({
+      forwardedEntries: 0,
+      hasCfConnectingIp: false,
+      rightmostMatchesCfConnectingIp: null
+    });
   });
 });

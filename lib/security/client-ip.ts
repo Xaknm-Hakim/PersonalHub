@@ -100,3 +100,31 @@ export function loginThrottleKeyFor(
   const subject = address ? throttleSubject(address) : "direct";
   return createHash("sha256").update(subject).digest("hex");
 }
+
+/**
+ * Non-identifying facts about the proxy headers on a request, logged at login
+ * so the owner can verify the trusted-proxy assumptions in production without
+ * any client address being written to logs:
+ *
+ * - `forwardedEntries`: number of X-Forwarded-For entries. A normal browser
+ *   request through Cloudflare should arrive with exactly 1. A value of 2 for
+ *   ordinary traffic means another hop (for example cloudflared) appends its
+ *   own address, and the right-most entry would then not be the client.
+ * - `rightmostMatchesCfConnectingIp`: whether the right-most X-Forwarded-For
+ *   entry equals CF-Connecting-IP. Through Cloudflare this should be `true`.
+ *   `null` when either header is absent.
+ */
+export function clientIpDiagnostics(headers: Headers) {
+  const forwarded = headers.get("x-forwarded-for");
+  const entries = forwarded
+    ? forwarded.split(",").filter((entry) => entry.trim())
+    : [];
+  const rightmost = validAddress(entries[entries.length - 1]);
+  const cloudflare = validAddress(headers.get("cf-connecting-ip"));
+  return {
+    forwardedEntries: Math.min(entries.length, 99),
+    hasCfConnectingIp: cloudflare !== null,
+    rightmostMatchesCfConnectingIp:
+      rightmost && cloudflare ? rightmost === cloudflare : null
+  };
+}
