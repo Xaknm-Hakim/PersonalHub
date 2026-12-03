@@ -1,0 +1,31 @@
+{
+  "name": "personalhub-mcp",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Read-only MCP server for PersonalHub, backed by the versioned REST API.",
+  "type": "module",
+  "bin": {
+    "personalhub-mcp": "dist/index.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "start": "node dist/index.js",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.7",
+    "typescript": "5.9.3",
+    "vitest": "5.1.2"
+  }
+}
