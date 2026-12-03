@@ -122,6 +122,21 @@ Response:
 
 Unknown properties are rejected. Capture intentionally does not require a project, tag, description, or priority: capture first, organize later.
 
+## Pagination contract
+
+`GET /api/v1/tasks` (when `limit` or `cursor` is sent), `GET /api/v1/projects`, and `GET /api/v1/activity` share one contract:
+
+- `limit` is 1–100. Each endpoint has its own default (tasks 50, projects 50, activity 20).
+- `cursor` is the opaque `page.nextCursor` from the previous response. Do not construct or modify it.
+- Each endpoint has a **maximum depth**, the number of items reachable across all pages: **10,000** for tasks and projects, **1,000** for activity. A page never extends past it, so the final page can be shorter than `limit`.
+- `page.nextCursor` is `null` when there are no more items **or** the maximum depth has been reached. To see older activity, narrow the request with `since` or `entity` instead of paging further.
+- A cursor the API did not issue, or one pointing at or beyond the endpoint's maximum depth, returns `422 VALIDATION_ERROR` with `fields.cursor`. Requests are never answered with a silently empty page.
+- Pages are offset-based: a record created or deleted between requests can shift items by one position.
+
+```json
+{ "data": [], "page": { "limit": 25, "nextCursor": "o1.MjU" } }
+```
+
 ## Task endpoints
 
 | Method  | Route                        | Scope   | Purpose                                                    |
@@ -159,7 +174,7 @@ Without `limit` or `cursor` the response is the original unpaginated `data` arra
 }
 ```
 
-`nextCursor` is `null` on the last page. Cursors are opaque; do not construct or modify them. Pages are offset-based, so a task created or deleted between requests can shift items by one position.
+Pagination follows the shared [pagination contract](#pagination-contract); the task list's maximum depth is 10,000.
 
 ### `GET /api/v1/tasks/:id`
 
@@ -171,7 +186,7 @@ Projects are read-only through the API. Responses never include the project's lo
 
 ### `GET /api/v1/projects`
 
-Requires `read`. Always paginated: `limit` 1–100 (default 50) and `cursor` as above. Filters: `status` (`planned`, `developing`, `active`, `paused`, `completed`, `archived`, `abandoned`), `type` (`software`, `infrastructure`, `networking`, `cloud`, `academic`, `event_ops`, `lab`, `documentation`, `other`), `priority`, and `q` (title and description search). Order: most recently updated first.
+Requires `read`. Always paginated (see [pagination contract](#pagination-contract); default `limit` 50, maximum depth 10,000). Filters: `status` (`planned`, `developing`, `active`, `paused`, `completed`, `archived`, `abandoned`), `type` (`software`, `infrastructure`, `networking`, `cloud`, `academic`, `event_ops`, `lab`, `documentation`, `other`), `priority`, and `q` (title and description search). Order: most recently updated first.
 
 ```json
 {
@@ -207,11 +222,15 @@ Requires `read`. Always paginated: `limit` 1–100 (default 50) and `cursor` as 
 
 Requires `read`. Returns the summary fields plus `createdAt`, `description`, `objective`, `currentProgress`, `nextAction`, `techStack`, `repositoryUrl`, and `liveUrl`. List the project's tasks with `GET /api/v1/tasks?projectId=:id&limit=100`.
 
-## Activity history
+## Activity history (reconstructed, not an audit log)
 
 ### `GET /api/v1/activity`
 
-Requires `read`. Returns recent events newest first:
+Requires `read`.
+
+> **This is not an audit log.** PersonalHub has no audit or event table. The feed is rebuilt on each request from the `createdAt` and `completedAt` columns of tasks, projects, and assignments. It cannot show edits, status changes other than completion, reopenings, or deletions; deleting a record removes its past events; reopening a task removes its "completed" event; and because those columns can change, the feed is not tamper-evident. Do not use it for security, compliance, or accountability purposes. Notes are excluded because their titles are often private.
+
+Every response states this in a `meta` object:
 
 ```json
 {
@@ -225,13 +244,17 @@ Requires `read`. Returns recent events newest first:
       "occurredAt": "2026-12-01T09:05:00.000Z"
     }
   ],
-  "page": { "limit": 20, "nextCursor": null }
+  "page": { "limit": 20, "nextCursor": null },
+  "meta": {
+    "history": "reconstructed",
+    "auditLog": false,
+    "derivedFrom": ["createdAt", "completedAt"],
+    "eventTypes": ["created", "completed"]
+  }
 }
 ```
 
-Parameters: `entity` (`task`, `project`, `assignment`), `since` (ISO 8601 date-time with offset, inclusive), `limit` (1–100, default 20), and `cursor`. Pagination stops after the first 1,000 events.
-
-PersonalHub has no audit log. This feed is derived from each record's `createdAt` and `completedAt`, so it shows creation and completion only: not edits, status changes other than completion, or deletions, and deleted records disappear from it. Notes are excluded because their titles are often private.
+Parameters: `entity` (`task`, `project`, `assignment`), `since` (ISO 8601 date-time with offset, inclusive), `limit` (1–100, default 20), and `cursor`. Events are ordered newest first. Pagination follows the [pagination contract](#pagination-contract) with a maximum depth of 1,000 events; a cursor at or beyond 1,000 returns `422`.
 
 ## Date, time, null, and ordering semantics
 

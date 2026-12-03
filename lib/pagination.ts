@@ -11,27 +11,44 @@ import { ValidationError } from "@/lib/domain/dates";
  * cursor as opaque and must not construct it.
  */
 export const maximumPageSize = 100;
-export const maximumOffset = 10_000;
+
+/**
+ * Pagination contract (identical for every paginated endpoint):
+ *
+ * - Each endpoint has a fixed maximum depth: the number of items reachable
+ *   across all pages (10,000 for tasks and projects, 1,000 for activity).
+ * - A page never extends past that depth; the final page is shortened.
+ * - `nextCursor` is null when there are no more items or the depth is reached.
+ * - A cursor pointing at or beyond the endpoint's depth, or one that was not
+ *   issued by the API, is rejected with 422 VALIDATION_ERROR; it never
+ *   silently returns an empty page.
+ */
+export const listMaximumDepth = 10_000;
+export const activityMaximumDepth = 1_000;
 
 const cursorPrefix = "o1.";
+const invalidCursor = () =>
+  new ValidationError({ cursor: "Cursor is invalid." });
 
 export function encodeCursor(offset: number) {
   return cursorPrefix + Buffer.from(String(offset)).toString("base64url");
 }
 
-export function decodeCursor(cursor: string | undefined) {
+export function decodeCursor(
+  cursor: string | undefined,
+  maximumDepth = listMaximumDepth
+) {
   if (cursor === undefined) return 0;
   if (!cursor.startsWith(cursorPrefix) || cursor.length > 32)
-    throw new ValidationError({ cursor: "Cursor is invalid." });
+    throw invalidCursor();
   const decoded = Buffer.from(
     cursor.slice(cursorPrefix.length),
     "base64url"
   ).toString();
-  if (!/^\d{1,5}$/.test(decoded))
-    throw new ValidationError({ cursor: "Cursor is invalid." });
+  if (!/^(0|[1-9]\d{0,4})$/.test(decoded)) throw invalidCursor();
   const offset = Number(decoded);
-  if (offset > maximumOffset)
-    throw new ValidationError({ cursor: "Cursor is invalid." });
+  // Offset 0 is the first page; any later page must start inside the depth.
+  if (offset !== 0 && offset >= maximumDepth) throw invalidCursor();
   return offset;
 }
 
@@ -47,19 +64,41 @@ export const pageQuery = {
 
 export type Page = { limit: number; nextCursor: string | null };
 
-/**
- * Applies limit/offset to a list fetched with `take: limit + 1`, returning
- * the visible items and the cursor for the following page.
- */
-export function pageOf<T>(rows: T[], offset: number, limit: number) {
-  const hasMore = rows.length > limit;
-  const nextOffset = offset + limit;
+export type PageWindow = {
+  /** Requested page size, echoed in `page.limit`. */
+  limit: number;
+  offset: number;
+  /** Rows to show on this page: `limit`, shortened at the maximum depth. */
+  size: number;
+  maximumDepth: number;
+};
+
+/** Resolves a cursor and limit into the rows to fetch. Fetch `size + 1`. */
+export function pageWindow(
+  cursor: string | undefined,
+  limit: number,
+  maximumDepth = listMaximumDepth
+): PageWindow {
+  const offset = decodeCursor(cursor, maximumDepth);
   return {
-    items: rows.slice(0, limit),
+    limit,
+    offset,
+    size: Math.max(0, Math.min(limit, maximumDepth - offset)),
+    maximumDepth
+  };
+}
+
+/** Turns rows fetched with `take: size + 1` into a page. */
+export function pageOf<T>(rows: T[], window: PageWindow) {
+  const nextOffset = window.offset + window.size;
+  return {
+    items: rows.slice(0, window.size),
     page: {
-      limit,
+      limit: window.limit,
       nextCursor:
-        hasMore && nextOffset <= maximumOffset ? encodeCursor(nextOffset) : null
+        rows.length > window.size && nextOffset < window.maximumDepth
+          ? encodeCursor(nextOffset)
+          : null
     } satisfies Page
   };
 }

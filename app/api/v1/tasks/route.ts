@@ -8,9 +8,9 @@ import {
 import { priorities, taskStatuses } from "@/lib/domain/status";
 import { id, parse } from "@/lib/domain/validation";
 import {
-  decodeCursor,
   pageOf,
   pageQuery,
+  pageWindow,
   searchParamsObject
 } from "@/lib/pagination";
 import { z } from "zod";
@@ -37,12 +37,10 @@ export async function GET(request: Request) {
     );
     if (limit === undefined && cursor === undefined)
       return ok((await findTasks(filters)).map((task) => taskDto(task)));
-    const offset = decodeCursor(cursor);
-    const size = limit ?? 50;
+    const window = pageWindow(cursor, limit ?? 50);
     const { items, page } = pageOf(
-      await findTasksPage(filters, offset, size),
-      offset,
-      size
+      await findTasksPage(filters, window.offset, window.size),
+      window
     );
     return okPage(
       items.map((task) => taskDto(task)),

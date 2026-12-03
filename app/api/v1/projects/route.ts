@@ -8,9 +8,9 @@ import {
 import { priorities, projectStatuses, projectTypes } from "@/lib/domain/status";
 import { parse } from "@/lib/domain/validation";
 import {
-  decodeCursor,
   pageOf,
   pageQuery,
+  pageWindow,
   searchParamsObject
 } from "@/lib/pagination";
 
@@ -33,11 +33,10 @@ export async function GET(request: Request) {
       cursor,
       ...filters
     } = parse(query, searchParamsObject(request.url));
-    const offset = decodeCursor(cursor);
+    const window = pageWindow(cursor, limit);
     const { items, page } = pageOf(
-      await findProjectsPage(filters, offset, limit),
-      offset,
-      limit
+      await findProjectsPage(filters, window.offset, window.size),
+      window
     );
     const progress = await projectProgress(items.map((project) => project.id));
     return okPage(

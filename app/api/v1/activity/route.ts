@@ -1,16 +1,14 @@
 import { z } from "zod";
 import { apiError, okPage, requireApi } from "@/lib/http";
-import { activityFeed } from "@/features/activity/service";
+import { activityFeed, activityMeta } from "@/features/activity/service";
 import { parse } from "@/lib/domain/validation";
 import {
-  decodeCursor,
-  maximumPageSize,
+  activityMaximumDepth,
   pageOf,
   pageQuery,
+  pageWindow,
   searchParamsObject
 } from "@/lib/pagination";
-
-const activityMaximumOffset = 1_000;
 
 const query = z
   .object({
@@ -23,7 +21,10 @@ const query = z
   })
   .strict();
 
-/** Recent created/completed events derived from record timestamps, newest first. */
+/**
+ * Reconstructed activity history (not an audit log): created/completed events
+ * derived from record timestamps, newest first. See features/activity/service.
+ */
 export async function GET(request: Request) {
   try {
     await requireApi(request, "read");
@@ -33,25 +34,17 @@ export async function GET(request: Request) {
       since,
       entity
     } = parse(query, searchParamsObject(request.url));
-    const offset = decodeCursor(cursor);
-    const size = Math.min(limit, maximumPageSize);
+    const window = pageWindow(cursor, limit, activityMaximumDepth);
     const { items, page } = pageOf(
-      offset >= activityMaximumOffset
-        ? []
-        : await activityFeed({
-            offset,
-            limit: size,
-            entity,
-            since: since ? new Date(since) : undefined
-          }),
-      offset,
-      size
+      await activityFeed({
+        offset: window.offset,
+        limit: window.size,
+        entity,
+        since: since ? new Date(since) : undefined
+      }),
+      window
     );
-    return okPage(items, {
-      ...page,
-      nextCursor:
-        offset + size >= activityMaximumOffset ? null : page.nextCursor
-    });
+    return okPage(items, page, activityMeta);
   } catch (error) {
     return apiError(error);
   }

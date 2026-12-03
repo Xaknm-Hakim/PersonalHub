@@ -74,8 +74,12 @@ export const ok = (data: unknown, status = 200) =>
 /** A list page: `data` stays an array so existing list clients keep working. */
 export const okPage = (
   data: unknown[],
-  page: { limit: number; nextCursor: string | null }
-) => NextResponse.json({ data, page }, { headers: noStore });
+  page: { limit: number; nextCursor: string | null },
+  meta?: Record<string, unknown>
+) =>
+  NextResponse.json(meta ? { data, page, meta } : { data, page }, {
+    headers: noStore
+  });
 
 export const notFound = (entity: string) =>
   NextResponse.json(

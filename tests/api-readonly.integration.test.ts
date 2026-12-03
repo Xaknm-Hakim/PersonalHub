@@ -6,6 +6,7 @@ import { GET as listProjects } from "@/app/api/v1/projects/route";
 import { GET as getProject } from "@/app/api/v1/projects/[id]/route";
 import { GET as activity } from "@/app/api/v1/activity/route";
 import { addDays, todayDateOnly } from "@/lib/domain/dates";
+import { encodeCursor } from "@/lib/pagination";
 import { bootstrapOwner } from "@/lib/auth/owner";
 import { createApiToken } from "@/lib/auth/api-tokens";
 import {
@@ -289,6 +290,12 @@ describe("read-only API expansion against PostgreSQL", () => {
     ]);
     expect(JSON.stringify(body)).not.toMatch(/Private note|secret/);
     expect(body.page).toEqual({ limit: 20, nextCursor: null });
+    expect(body.meta).toEqual({
+      history: "reconstructed",
+      auditLog: false,
+      derivedFrom: ["createdAt", "completedAt"],
+      eventTypes: ["created", "completed"]
+    });
 
     const tasksOnly = await (
       await activity(get("/api/v1/activity?entity=task"))
@@ -314,5 +321,66 @@ describe("read-only API expansion against PostgreSQL", () => {
     expect(second.data.map((event: { id: string }) => event.id)).toEqual(
       body.data.slice(2, 4).map((event: { id: string }) => event.id)
     );
+  });
+
+  it("applies one pagination contract: depth caps, short final page, 422 beyond depth", async () => {
+    const base = Date.UTC(2026, 0, 1);
+    await prisma.task.createMany({
+      data: Array.from({ length: 1_005 }, (_, index) => ({
+        title: `Bulk ${index}`,
+        createdAt: new Date(base + index * 1000)
+      }))
+    });
+    let cursor: string | null = null;
+    let seen = 0;
+    let pages = 0;
+    do {
+      const response = await activity(
+        get(
+          `/api/v1/activity?limit=100${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`
+        )
+      );
+      expect(response.status).toBe(200);
+      const body = await response.json();
+      seen += body.data.length;
+      cursor = body.page.nextCursor;
+      pages++;
+    } while (cursor && pages < 20);
+    // 1,005 events exist; exactly the documented 1,000 are reachable.
+    expect(seen).toBe(1_000);
+    expect(pages).toBe(10);
+
+    const shortened = await (
+      await activity(
+        get(`/api/v1/activity?limit=30&cursor=${encodeCursor(990)}`)
+      )
+    ).json();
+    expect(shortened.data).toHaveLength(10);
+    expect(shortened.page.nextCursor).toBeNull();
+
+    for (const offset of [1_000, 5_000]) {
+      const beyond = await activity(
+        get(`/api/v1/activity?cursor=${encodeCursor(offset)}`)
+      );
+      expect(beyond.status).toBe(422);
+      expect((await beyond.json()).error.fields).toEqual({
+        cursor: "Cursor is invalid."
+      });
+    }
+    expect(
+      (await listTasks(get(`/api/v1/tasks?cursor=${encodeCursor(10_000)}`)))
+        .status
+    ).toBe(422);
+    expect(
+      (
+        await listProjects(
+          get(`/api/v1/projects?cursor=${encodeCursor(10_000)}`)
+        )
+      ).status
+    ).toBe(422);
+    expect(
+      (await listTasks(get(`/api/v1/tasks?cursor=${encodeCursor(1_000)}`)))
+        .status
+    ).toBe(200);
   });
 });

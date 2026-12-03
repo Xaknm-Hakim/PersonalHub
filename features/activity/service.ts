@@ -1,14 +1,30 @@
 import { prisma } from "@/lib/prisma";
 
 /**
- * Activity history derived from existing record timestamps.
+ * RECONSTRUCTED activity history. This is NOT an audit log.
  *
- * PersonalHub has no audit log table, so this feed is reconstructed from
- * `createdAt` and `completedAt` on tasks, projects, and assignments. It
- * therefore shows when things were created and completed, not every edit,
- * deletion, or status change. Deleted records disappear from the feed. Notes
- * are excluded on purpose: their titles are often private free text.
+ * PersonalHub has no audit or event table. This feed is rebuilt on every
+ * request from the `createdAt` and `completedAt` columns of tasks, projects,
+ * and assignments. Consequences:
+ *
+ * - Only "created" and "completed" are visible. Edits, status changes other
+ *   than completion, reopenings, and deletions leave no trace.
+ * - Deleting a record removes its past events from the feed.
+ * - Reopening a completed task clears `completedAt`, which removes its
+ *   "completed" event; completing it again shows only the latest time.
+ * - Timestamps can be changed by later edits, so the feed is not tamper-evident.
+ *
+ * Notes are excluded on purpose: their titles are often private free text.
+ * Every response carries `activityMeta` so clients cannot mistake it for an
+ * audit trail.
  */
+export const activityMeta = {
+  history: "reconstructed",
+  auditLog: false,
+  derivedFrom: ["createdAt", "completedAt"],
+  eventTypes: ["created", "completed"]
+} as const;
+
 export type ActivityEntity = "task" | "project" | "assignment";
 export type ActivityType = "created" | "completed";
 export type ActivityEvent = {
