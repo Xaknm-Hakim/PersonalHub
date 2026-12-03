@@ -111,3 +111,16 @@ export const errorEnvelope = z.object({
     fields: z.record(z.string(), z.string()).optional()
   })
 });
+
+/**
+ * Activity is reconstructed from record timestamps, not an audit log. The API
+ * states this in `meta`; it is forwarded so the agent sees it with the data.
+ */
+export const activityResponse = listOf(activityEvent).extend({
+  meta: z
+    .object({
+      history: z.literal("reconstructed"),
+      auditLog: z.literal(false)
+    })
+    .optional()
+});

@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
-import { PersonalHubApiError, PersonalHubClient } from "../src/client.js";
+import {
+  PersonalHubApiError,
+  PersonalHubClient,
+  readBodyWithin
+} from "../src/client.js";
 import { dataOf, listOf, taskSummary, todayResponse } from "../src/schemas.js";
 import { json, planning, task, token } from "./fixtures.js";
 
@@ -108,13 +112,7 @@ describe("PersonalHub API client", () => {
     const cases: Response[] = [
       new Response("{", { headers: { "content-type": "application/json" } }),
       new Response("<html>", { headers: { "content-type": "text/html" } }),
-      json({ data: { today: "nope" } }),
-      new Response("{}", {
-        headers: {
-          "content-type": "application/json",
-          "content-length": String(10 * 1024 * 1024)
-        }
-      })
+      json({ data: { today: "nope" } })
     ];
     for (const response of cases) {
       const { client } = clientWith(response);
@@ -139,5 +137,124 @@ describe("PersonalHub API client", () => {
     expect(
       (await failure(timeout.client.get("today", dataOf(todayResponse)))).code
     ).toBe("TIMEOUT");
+  });
+});
+
+/**
+ * A JSON body delivered in chunks, recording how many chunks the consumer
+ * pulled and whether it cancelled the stream.
+ */
+function streamed(
+  totalBytes: number,
+  {
+    chunkBytes = 64 * 1024,
+    contentLength
+  }: { chunkBytes?: number; contentLength?: string } = {}
+) {
+  const state = { pulled: 0, cancelled: false };
+  // A syntactically valid JSON document of exactly totalBytes bytes.
+  const text = `{"data":"${"x".repeat(Math.max(0, totalBytes - 11))}"}`;
+  const bytes = new TextEncoder().encode(text);
+  let position = 0;
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (position >= bytes.length) return controller.close();
+      state.pulled++;
+      controller.enqueue(bytes.slice(position, position + chunkBytes));
+      position += chunkBytes;
+    },
+    cancel() {
+      state.cancelled = true;
+    }
+  });
+  const headers: Record<string, string> = {
+    "content-type": "application/json"
+  };
+  if (contentLength !== undefined) headers["content-length"] = contentLength;
+  return {
+    response: new Response(body, { headers }),
+    state,
+    bytes: bytes.length
+  };
+}
+
+describe("streaming response size limit", () => {
+  const limit = 256 * 1024;
+
+  it("stops reading and cancels a body without Content-Length once over the limit", async () => {
+    const { response, state } = streamed(10 * 1024 * 1024);
+    await expect(readBodyWithin(response, limit)).rejects.toMatchObject({
+      code: "INVALID_RESPONSE"
+    });
+    expect(state.cancelled).toBe(true);
+    // 256 KiB in 64 KiB chunks: the fifth chunk crosses the limit.
+    expect(state.pulled).toBeLessThanOrEqual(6);
+  });
+
+  it("is not fooled by an understated Content-Length", async () => {
+    const { response, state } = streamed(10 * 1024 * 1024, {
+      contentLength: "100"
+    });
+    await expect(readBodyWithin(response, limit)).rejects.toMatchObject({
+      code: "INVALID_RESPONSE"
+    });
+    expect(state.cancelled).toBe(true);
+    expect(state.pulled).toBeLessThanOrEqual(6);
+  });
+
+  it("rejects an overstated Content-Length before reading any body", async () => {
+    const { response, state } = streamed(1024, {
+      contentLength: String(limit + 1)
+    });
+    await expect(readBodyWithin(response, limit)).rejects.toMatchObject({
+      code: "INVALID_RESPONSE"
+    });
+    expect(state.pulled).toBe(0);
+  });
+
+  it("reads bodies within the limit with missing, accurate, or malformed Content-Length", async () => {
+    for (const contentLength of [undefined, "garbage", "-5"]) {
+      const { response } = streamed(limit - 10, { contentLength });
+      const text = await readBodyWithin(response, limit);
+      expect(JSON.parse(text).data).toHaveLength(limit - 21);
+    }
+    const exact = streamed(limit);
+    exact.response.headers.set("content-length", String(exact.bytes));
+    expect(await readBodyWithin(exact.response, limit)).toHaveLength(limit);
+  });
+
+  it("applies the configured ceiling through the client", async () => {
+    const { response, state } = streamed(1024 * 1024);
+    const client = new PersonalHubClient(
+      { ...config, maxResponseBytes: 128 * 1024 },
+      (async () => response) as unknown as typeof fetch
+    );
+    const error = await failure(client.get("today", dataOf(todayResponse)));
+    expect(error.code).toBe("INVALID_RESPONSE");
+    expect(error.message).toMatch(/too large/);
+    expect(state.cancelled).toBe(true);
+  });
+
+  it("does not download non-JSON bodies", async () => {
+    const { state } = streamed(1024);
+    const body = new ReadableStream({
+      pull() {
+        state.pulled++;
+      },
+      cancel() {
+        state.cancelled = true;
+      }
+    });
+    const client = new PersonalHubClient(
+      config,
+      (async () =>
+        new Response(body, {
+          headers: { "content-type": "text/html" }
+        })) as unknown as typeof fetch
+    );
+    expect(
+      (await failure(client.get("today", dataOf(todayResponse)))).code
+    ).toBe("INVALID_RESPONSE");
+    expect(state.cancelled).toBe(true);
   });
 });

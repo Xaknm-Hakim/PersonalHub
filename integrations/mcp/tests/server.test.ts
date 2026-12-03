@@ -38,7 +38,13 @@ const routes: Record<string, () => Response> = {
           occurredAt: "2026-12-01T00:00:00.000Z"
         }
       ],
-      page: { limit: 20, nextCursor: null }
+      page: { limit: 20, nextCursor: null },
+      meta: {
+        history: "reconstructed",
+        auditLog: false,
+        derivedFrom: ["createdAt", "completedAt"],
+        eventTypes: ["created", "completed"]
+      }
     })
 };
 
@@ -165,5 +171,9 @@ describe("PersonalHub MCP server", () => {
     );
     expect(activity.data[0]).toMatchObject({ type: "created", entity: "task" });
     expect(activity.data[0]).not.toHaveProperty("id");
+    expect(activity.meta).toEqual({
+      history: "reconstructed",
+      auditLog: false
+    });
   });
 });

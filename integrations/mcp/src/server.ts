@@ -3,7 +3,7 @@ import { z } from "zod";
 import type { ToolGroup } from "./config.js";
 import { PersonalHubApiError, type PersonalHubClient } from "./client.js";
 import {
-  activityEvent,
+  activityResponse,
   dataOf,
   listOf,
   projectDetail,
@@ -217,7 +217,7 @@ export function createServer(
       {
         title: "Recent activity",
         description:
-          "Recently created and completed PersonalHub tasks, projects, and assignments, newest first. Derived from record timestamps; edits and deletions are not included.",
+          "Recently created and completed PersonalHub tasks, projects, and assignments, newest first. Reconstructed from record timestamps; this is NOT an audit log: edits, reopenings, and deletions are not included, and at most 1,000 events are reachable by paging.",
         inputSchema: {
           entity: z.enum(["task", "project", "assignment"]).optional(),
           since: z
@@ -232,7 +232,7 @@ export function createServer(
       },
       (input) =>
         run(() =>
-          client.get("activity", listOf(activityEvent), {
+          client.get("activity", activityResponse, {
             entity: input.entity,
             since: input.since,
             limit: input.limit,

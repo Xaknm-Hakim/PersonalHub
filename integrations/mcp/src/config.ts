@@ -20,7 +20,10 @@ export type AdapterConfig = {
   token: string;
   tools: Set<ToolGroup>;
   timeoutMs: number;
+  maxResponseBytes: number;
 };
+
+export const defaultMaxResponseBytes = 2 * 1024 * 1024;
 
 export class ConfigError extends Error {
   constructor(message: string) {
@@ -86,6 +89,16 @@ function parseTimeout(value: string | undefined) {
   return timeout;
 }
 
+function parseMaxResponseBytes(value: string | undefined) {
+  if (!value) return defaultMaxResponseBytes;
+  const bytes = Number(value);
+  if (!Number.isInteger(bytes) || bytes < 64 * 1024 || bytes > 16 * 1024 * 1024)
+    throw new ConfigError(
+      "PERSONALHUB_API_MAX_RESPONSE_BYTES must be an integer from 65536 to 16777216."
+    );
+  return bytes;
+}
+
 export function loadConfig(
   env: Record<string, string | undefined> = process.env
 ): AdapterConfig {
@@ -99,6 +112,9 @@ export function loadConfig(
     baseUrl: parseBaseUrl(env.PERSONALHUB_API_URL?.trim()),
     token,
     tools: parseTools(env.PERSONALHUB_MCP_TOOLS),
-    timeoutMs: parseTimeout(env.PERSONALHUB_API_TIMEOUT_MS?.trim())
+    timeoutMs: parseTimeout(env.PERSONALHUB_API_TIMEOUT_MS?.trim()),
+    maxResponseBytes: parseMaxResponseBytes(
+      env.PERSONALHUB_API_MAX_RESPONSE_BYTES?.trim()
+    )
   };
 }

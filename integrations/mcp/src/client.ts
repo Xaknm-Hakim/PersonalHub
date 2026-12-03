@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { AdapterConfig } from "./config.js";
+import { defaultMaxResponseBytes, type AdapterConfig } from "./config.js";
 import { errorEnvelope } from "./schemas.js";
 
 export type ApiErrorCode =
@@ -24,7 +24,6 @@ export class PersonalHubApiError extends Error {
   }
 }
 
-const maximumResponseBytes = 2 * 1024 * 1024;
 export const userAgent = "personalhub-mcp/0.1.0";
 
 type Query = Record<string, string | number | undefined>;
@@ -39,7 +38,8 @@ export class PersonalHubClient {
     private readonly config: Pick<
       AdapterConfig,
       "baseUrl" | "token" | "timeoutMs"
-    >,
+    > &
+      Partial<Pick<AdapterConfig, "maxResponseBytes">>,
     private readonly fetchImpl: FetchLike = fetch
   ) {}
 
@@ -82,7 +82,10 @@ export class PersonalHubClient {
       );
     }
 
-    const body = await readJson(response);
+    const body = await readJson(
+      response,
+      this.config.maxResponseBytes ?? defaultMaxResponseBytes
+    );
     if (!response.ok) throw errorFor(response.status, body);
 
     const parsed = schema.safeParse(body);
@@ -95,27 +98,57 @@ export class PersonalHubClient {
   }
 }
 
-async function readJson(response: Response): Promise<unknown> {
-  const declared = Number(response.headers.get("content-length"));
-  if (Number.isFinite(declared) && declared > maximumResponseBytes)
-    throw new PersonalHubApiError(
-      "INVALID_RESPONSE",
-      "PersonalHub returned a response that is too large."
-    );
-  const text = await response.text();
-  if (Buffer.byteLength(text) > maximumResponseBytes)
-    throw new PersonalHubApiError(
-      "INVALID_RESPONSE",
-      "PersonalHub returned a response that is too large."
-    );
+const tooLarge = () =>
+  new PersonalHubApiError(
+    "INVALID_RESPONSE",
+    "PersonalHub returned a response that is too large."
+  );
+
+/**
+ * Reads the body incrementally and stops as soon as `limit` bytes are
+ * exceeded, cancelling the stream so the rest is never downloaded or buffered.
+ * Content-Length is only an early hint: a missing or understated header cannot
+ * bypass the limit because the bytes actually received are counted.
+ */
+export async function readBodyWithin(response: Response, limit: number) {
+  const declared = response.headers.get("content-length");
+  if (declared !== null && /^\d+$/.test(declared) && Number(declared) > limit) {
+    await response.body?.cancel().catch(() => {});
+    throw tooLarge();
+  }
+  if (!response.body) return "";
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let received = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      received += value.byteLength;
+      if (received > limit) {
+        await reader.cancel().catch(() => {});
+        throw tooLarge();
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return new TextDecoder().decode(Buffer.concat(chunks));
+}
+
+async function readJson(response: Response, limit: number): Promise<unknown> {
   const contentType = response.headers.get("content-type") ?? "";
   if (!/^application\/json\b/i.test(contentType)) {
+    // Never download a body we will not parse.
+    await response.body?.cancel().catch(() => {});
     if (!response.ok) return null;
     throw new PersonalHubApiError(
       "INVALID_RESPONSE",
       "PersonalHub returned a non-JSON response."
     );
   }
+  const text = await readBodyWithin(response, limit);
   try {
     return JSON.parse(text);
   } catch {

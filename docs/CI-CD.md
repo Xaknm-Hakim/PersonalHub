@@ -35,6 +35,10 @@ It has only `contents: read` permission and does not request an OIDC token or ac
 
 The integration and browser harnesses create isolated PostgreSQL 16 containers with generated test-only credentials and remove their containers and volumes afterward. They never retrieve production configuration.
 
+## MCP adapter CI
+
+`.github/workflows/mcp-adapter.yml` (workflow name "MCP adapter") runs `npm ci`, tests, typecheck, build, and a runtime `npm audit` inside `integrations/mcp` for pull requests and `main` pushes that touch that package or the workflow. It has `contents: read` only, no `id-token`, no secrets, no environment, and checks out without persisted credentials. Because the automatic release listens only to the workflow named `CI`, this workflow can never start a production release; it is also not a required gate for one.
+
 ## GitHub OIDC trust
 
 Terraform manages the account-level GitHub Actions OIDC provider for:

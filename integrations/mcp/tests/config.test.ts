@@ -72,4 +72,16 @@ describe("adapter configuration", () => {
       loadConfig({ ...base, PERSONALHUB_API_TIMEOUT_MS: "2000" }).timeoutMs
     ).toBe(2000);
   });
+
+  it("bounds the response size ceiling", () => {
+    expect(loadConfig(base).maxResponseBytes).toBe(2 * 1024 * 1024);
+    expect(
+      loadConfig({ ...base, PERSONALHUB_API_MAX_RESPONSE_BYTES: "131072" })
+        .maxResponseBytes
+    ).toBe(131072);
+    for (const value of ["1", "abc", String(64 * 1024 * 1024)])
+      expect(() =>
+        loadConfig({ ...base, PERSONALHUB_API_MAX_RESPONSE_BYTES: value })
+      ).toThrow(ConfigError);
+  });
 });

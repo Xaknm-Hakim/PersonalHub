@@ -158,7 +158,3 @@ Do not use verbose HTTP tracing while a real authorization header is present.
 CORS is intentionally disabled. Quickshell performs native HTTPS requests and does not use the browser same-origin model. A future browser client on another origin requires a specific allowlist; permissive `*` CORS is not part of this contract.
 
 `GET /api/health` is unversioned and public. It returns `{ "status": "ok" }` only when the database readiness query succeeds and exposes no database details.
-
-## MCP adapter
-
-A read-only Model Context Protocol adapter for agents lives in [`integrations/mcp`](../integrations/mcp/README.md). It uses only this API with a `read`-scoped token and never connects to PostgreSQL.

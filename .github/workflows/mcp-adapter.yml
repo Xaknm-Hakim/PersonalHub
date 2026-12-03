@@ -1,0 +1,69 @@
+---
+name: MCP adapter
+
+# Tests the standalone read-only MCP adapter in integrations/mcp.
+#
+# Safety: this workflow is deliberately NOT named "CI", so the
+# workflow_run trigger in release-production.yml never fires on it. It uses
+# only a read-only GITHUB_TOKEN, requests no id-token (so it cannot assume the
+# main-only AWS OIDC roles), references no secrets, uses no environment, and
+# runs on pull_request (never pull_request_target), so fork PRs receive no
+# secrets either.
+
+# yamllint disable-line rule:truthy
+on:
+  pull_request:
+    paths:
+      - "integrations/mcp/**"
+      - ".github/workflows/mcp-adapter.yml"
+  push:
+    branches:
+      - main
+    paths:
+      - "integrations/mcp/**"
+      - ".github/workflows/mcp-adapter.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mcp-adapter-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  adapter:
+    name: Adapter install, test, typecheck, build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: integrations/mcp
+
+    steps:
+      # Same pinned action commits as ci.yml.
+      - name: Check out the exact source revision
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: integrations/mcp/package-lock.json
+
+      - name: Install locked dependencies
+        run: npm ci
+
+      - name: Run tests (mocked fetch, synthetic data only)
+        run: npm test
+
+      - name: Type-check
+        run: npm run typecheck
+
+      - name: Build
+        run: npm run build
+
+      - name: Audit runtime dependencies
+        run: npm audit --omit=dev --audit-level=high
