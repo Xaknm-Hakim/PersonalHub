@@ -126,11 +126,14 @@ describe("PersonalHub MCP server", () => {
       arguments: { limit: 500 }
     });
     expect(tooMany.isError).toBe(true);
-    const badId = await client.callTool({
-      name: "get_task",
-      arguments: { id: "../../owner" }
-    });
-    expect(badId.isError).toBe(true);
+    for (const id of ["../../owner", "a..b", "a.b", "x:y", ""]) {
+      const badId = await client.callTool({
+        name: "get_task",
+        arguments: { id }
+      });
+      expect(badId.isError, id).toBe(true);
+      expect(JSON.stringify(badId.content)).not.toContain("INTERNAL_ERROR");
+    }
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 

@@ -20,7 +20,8 @@ export const serverVersion = "0.1.0";
 const id = z
   .string()
   .trim()
-  .regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,190}$/, "Invalid PersonalHub ID.")
+  // Matches the API's own path-ID check (lib/http.ts assertValidId).
+  .regex(/^[A-Za-z0-9_-]{1,191}$/, "Invalid PersonalHub ID.")
   .describe("PersonalHub record ID.");
 const limit = (fallback: number) =>
   z
