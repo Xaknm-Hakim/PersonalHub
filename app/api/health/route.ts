@@ -1,25 +1,27 @@
-import { prisma } from "@/lib/prisma";
 import { logEvent } from "@/lib/logging";
-
-/** Fail fast so container and deploy checks see 503 rather than their own timeout. */
-const healthCheckTimeoutMs = 3_000;
+import { checkDatabase, healthTimeouts } from "@/lib/health";
 
 class HealthTimeoutError extends Error {
   constructor() {
-    super("Database readiness query timed out.");
+    super("Database readiness check timed out.");
     this.name = "HealthTimeoutError";
   }
 }
 
+/**
+ * Public readiness check. The database probe bounds its own connection use
+ * and query time (see lib/health.ts); the response deadline below only makes
+ * sure the HTTP answer is prompt and non-sensitive.
+ */
 export async function GET() {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     await Promise.race([
-      prisma.$queryRaw`SELECT 1`,
+      checkDatabase(),
       new Promise((_, reject) => {
         timer = setTimeout(
           () => reject(new HealthTimeoutError()),
-          healthCheckTimeoutMs
+          healthTimeouts.responseMs
         );
       })
     ]);

@@ -1,27 +1,67 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const queryRaw = vi.fn();
-vi.mock("@/lib/prisma", () => ({ prisma: { $queryRaw: queryRaw } }));
+// A fake Prisma whose interactive transaction records what the probe does.
+const calls: { statements: string[]; options: unknown }[] = [];
+let queryBehaviour: () => Promise<unknown> = async () => [{ ok: 1 }];
+const transaction = vi.fn(
+  async (
+    callback: (tx: {
+      $executeRawUnsafe: (sql: string) => Promise<number>;
+      $queryRaw: () => Promise<unknown>;
+    }) => Promise<unknown>,
+    options: unknown
+  ) => {
+    const call = { statements: [] as string[], options };
+    calls.push(call);
+    return callback({
+      $executeRawUnsafe: async (sql) => {
+        call.statements.push(sql);
+        return 0;
+      },
+      $queryRaw: () => queryBehaviour()
+    });
+  }
+);
+vi.mock("@/lib/prisma", () => ({ prisma: { $transaction: transaction } }));
 
+beforeEach(() => {
+  vi.resetModules();
+  calls.length = 0;
+  transaction.mockClear();
+  queryBehaviour = async () => [{ ok: 1 }];
+});
 afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
-  queryRaw.mockReset();
 });
 
 describe("health check", () => {
-  it("reports ok when the database answers", async () => {
-    queryRaw.mockResolvedValue([{ "?column?": 1 }]);
+  it("reports ok and bounds connection wait, statement time, and transaction time", async () => {
     const { GET } = await import("@/app/api/health/route");
+    const { healthTimeouts } = await import("@/lib/health");
     const response = await GET();
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ status: "ok" });
+    expect(calls).toHaveLength(1);
+    expect(calls[0].statements).toEqual([
+      `SET LOCAL statement_timeout = ${healthTimeouts.statementMs}`
+    ]);
+    expect(calls[0].options).toEqual({
+      maxWait: healthTimeouts.acquireMs,
+      timeout: healthTimeouts.transactionMs
+    });
+    expect(healthTimeouts.statementMs).toBeLessThan(
+      healthTimeouts.transactionMs
+    );
+    expect(healthTimeouts.transactionMs).toBeLessThan(
+      healthTimeouts.responseMs
+    );
   });
 
-  it("returns 503 quickly when the database hangs, without details", async () => {
+  it("returns 503 promptly when the database hangs, without details", async () => {
     vi.useFakeTimers();
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
-    queryRaw.mockReturnValue(new Promise(() => {}));
+    queryBehaviour = () => new Promise(() => {});
     const { GET } = await import("@/app/api/health/route");
     const pending = GET();
     await vi.advanceTimersByTimeAsync(3_000);
@@ -31,13 +71,49 @@ describe("health check", () => {
     expect(log.mock.calls[0][0]).toContain('"errorType":"HealthTimeoutError"');
   });
 
-  it("returns 503 when the database rejects", async () => {
+  it("shares one probe across concurrent and repeated checks during a stall", async () => {
+    vi.useFakeTimers();
     vi.spyOn(console, "error").mockImplementation(() => {});
-    queryRaw.mockRejectedValue(new Error("connect ECONNREFUSED secret-host"));
+    queryBehaviour = () => new Promise(() => {});
+    const { GET } = await import("@/app/api/health/route");
+    // Ten concurrent requests, then probes every second while still stalled.
+    const responses = Array.from({ length: 10 }, () => GET());
+    for (let second = 0; second < 9; second++) {
+      responses.push(GET());
+      await vi.advanceTimersByTimeAsync(1_000);
+    }
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect((await Promise.all(responses)).every((r) => r.status === 503)).toBe(
+      true
+    );
+    // Without single flight this would be 19 pool connections.
+    expect(transaction).toHaveBeenCalledTimes(1);
+  });
+
+  it("abandons a probe that never settles so later checks can recover", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    queryBehaviour = () => new Promise(() => {});
+    const { GET } = await import("@/app/api/health/route");
+    const first = GET();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect((await first).status).toBe(503);
+    queryBehaviour = async () => [{ ok: 1 }];
+    expect((await GET()).status).toBe(200);
+    expect(transaction).toHaveBeenCalledTimes(2);
+  });
+
+  it("returns 503 when the database rejects, then probes afresh", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    queryBehaviour = async () => {
+      throw new Error("connect ECONNREFUSED secret-host");
+    };
     const { GET } = await import("@/app/api/health/route");
     const response = await GET();
     expect(response.status).toBe(503);
     expect(JSON.stringify(await response.json())).not.toContain("secret");
+    queryBehaviour = async () => [{ ok: 1 }];
+    expect((await GET()).status).toBe(200);
   });
 });
 

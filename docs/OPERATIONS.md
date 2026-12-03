@@ -4,12 +4,25 @@ This page describes what PersonalHub reports about itself in production and what
 
 ## Health check
 
-`GET /api/health` is public and unversioned. It runs `SELECT 1` against PostgreSQL with a 3-second limit and returns:
+`GET /api/health` is public and unversioned. It runs `SELECT 1` against PostgreSQL through a bounded probe (`lib/health.ts`) and returns:
 
 - `200 {"status":"ok"}` when the query succeeds;
-- `503 {"status":"unavailable"}` when it fails or exceeds the limit, and logs `health_check_failed` with the error type only.
+- `503 {"status":"unavailable"}` when the probe fails or the 3-second response deadline passes, and logs `health_check_failed` with the error type only.
 
-The production Compose `app` healthcheck calls it every 10 seconds with a 5-second timeout, and the deploy helper uses it after recreating the container. The 3-second application limit makes a hung database show up as a clean `503` rather than a healthcheck timeout. The health route deliberately does not report the release SHA, migrations, or Google integration state.
+The production Compose `app` healthcheck calls it every 10 seconds with a 5-second timeout, and the deploy helper uses it after recreating the container. The health route deliberately does not report the release SHA, migrations, or Google integration state.
+
+The probe cannot exhaust database connections or leave queries running:
+
+| Bound                         | Value   | Effect                                                                                                                |
+| ----------------------------- | ------- | --------------------------------------------------------------------------------------------------------------------- |
+| Single flight                 | 1 probe | Concurrent and repeated health requests share one in-flight probe, so health checks hold at most one pool connection. |
+| Pool wait (`maxWait`)         | 1 s     | Gives up instead of queueing behind application queries when the pool is busy.                                        |
+| `SET LOCAL statement_timeout` | 1.5 s   | PostgreSQL cancels the query server-side, freeing the backend. Scoped to the probe's transaction only.                |
+| Transaction `timeout`         | 2.5 s   | Prisma rolls back and releases the connection if the server does not answer at all.                                   |
+| Response deadline             | 3 s     | The HTTP answer is always prompt, inside the 5-second container healthcheck timeout.                                  |
+| Stale probe                   | 10 s    | A probe that never settles is abandoned so later checks can recover.                                                  |
+
+`tests/health.integration.test.ts` proves the server-side cancellation against PostgreSQL (`pg_sleep` is cancelled at about 1.5 s and no longer appears in `pg_stat_activity`).
 
 ## Logs
 
@@ -20,6 +33,7 @@ The application writes one JSON object per line to stdout/stderr (`lib/logging.t
 | `server_request_error`                                                                      | error       | Unhandled error in a page, Server Action, or route handler. Fields: `errorType`, `digest` (matches the digest on the browser error page), `method`, `routePath` (route pattern, not the URL), `routeType`. Emitted by `instrumentation.ts`. Expected guard rejections (`AuthError`, `OriginError`) are logged as `server_request_rejected` at `warn` instead. |
 | `api_internal_error`                                                                        | error       | Unexpected failure inside a `/api/v1` handler (returned as `500 INTERNAL_ERROR`).                                                                                                                                                                                                                                                                             |
 | `health_check_failed`                                                                       | error       | Database readiness failed or timed out.                                                                                                                                                                                                                                                                                                                       |
+| `login_client_ip`                                                                           | info / warn | Non-identifying proxy-header facts on each login attempt (`forwardedEntries`, `rightmostMatchesCfConnectingIp`, `resolved`); used to verify the trusted-proxy assumptions in `SECURITY.md`. `warn` when no client address could be resolved. Added by the login-throttle change.                                                                              |
 | `login_failed`, `login_rate_limited`                                                        | warn        | Wrong password, or attempt refused by the throttle.                                                                                                                                                                                                                                                                                                           |
 | `api_authentication_failed`                                                                 | warn        | Missing, invalid, or under-scoped API token (`reason`).                                                                                                                                                                                                                                                                                                       |
 | `google_calendar_sync_failed`                                                               | warn        | Google Calendar push failed (`errorCode`, counts).                                                                                                                                                                                                                                                                                                            |
@@ -53,6 +67,5 @@ None of these are implemented, because each needs a notification channel and an 
 ## Known operational debt
 
 - Expired sessions and throttle rows are pruned after each successful owner login and occasionally on failed attempts. There is still no scheduled maintenance, so expired sessions can remain until the next login attempt (harmless, only storage).
-- After the health check's 3-second limit the underlying `SELECT 1` is not cancelled; during a database outage pending probes are bounded by Prisma's pool timeout. Adding `connect_timeout` and `pool_timeout` to the production database URL would bound this further.
 - Docker log retention is 30 MB per container and logs are not shipped off the host; an instance loss loses recent logs.
 - The `ROADMAP.md`, `OVERHAUL-REPORT.md`, and dated inspection documents describe earlier phases and are partly stale; treat `PRODUCTION.md`, `SECURITY.md`, `API.md`, and this page as current.
