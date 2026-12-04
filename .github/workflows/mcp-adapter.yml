@@ -9,19 +9,21 @@ name: MCP adapter
 # main-only AWS OIDC roles), references no secrets, uses no environment, and
 # runs on pull_request (never pull_request_target), so fork PRs receive no
 # secrets either.
+#
+# Required-check behaviour: the workflow runs on every pull request and main
+# push, with no workflow-level path filter, so its checks always report. The
+# "changes" job decides whether the adapter is affected; the adapter job is
+# skipped when it is not. "MCP adapter result" always reports and is the one
+# to mark as a required check: it passes when the adapter job passed or was
+# skipped as unaffected, and fails if change detection or the adapter job
+# failed or was cancelled.
 
 # yamllint disable-line rule:truthy
 on:
   pull_request:
-    paths:
-      - "integrations/mcp/**"
-      - ".github/workflows/mcp-adapter.yml"
   push:
     branches:
       - main
-    paths:
-      - "integrations/mcp/**"
-      - ".github/workflows/mcp-adapter.yml"
 
 permissions:
   contents: read
@@ -31,8 +33,58 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changes:
+    name: Detect MCP adapter changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      mcp: ${{ steps.detect.outputs.mcp }}
+    steps:
+      - name: Check out history for comparison
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Compare against the base revision
+        id: detect
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            base="$PR_BASE_SHA"
+          else
+            base="$PUSH_BEFORE_SHA"
+          fi
+          # A missing or all-zero base (new branch, first push) or a base
+          # that is not in the fetched history counts as changed, so the
+          # adapter is tested rather than silently skipped.
+          if [ -z "$base" ] || [ -z "${base//0/}" ] \
+            || ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+            echo "Base revision unavailable; treating the adapter as changed."
+            echo "mcp=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! files="$(git diff --name-only "$base" HEAD)"; then
+            echo "Comparison failed; treating the adapter as changed."
+            echo "mcp=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if printf '%s\n' "$files" \
+            | grep -Eq '^(integrations/mcp/|\.github/workflows/mcp-adapter\.yml$)'; then
+            echo "mcp=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No MCP adapter files changed; the adapter job will be skipped."
+            echo "mcp=false" >> "$GITHUB_OUTPUT"
+          fi
+
   adapter:
     name: Adapter install, test, typecheck, build
+    needs: changes
+    if: needs.changes.outputs.mcp == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     defaults:
@@ -67,3 +119,36 @@ jobs:
 
       - name: Audit runtime dependencies
         run: npm audit --omit=dev --audit-level=high
+
+  result:
+    name: MCP adapter result
+    needs: [changes, adapter]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Report the adapter outcome
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          ADAPTER_RESULT: ${{ needs.adapter.result }}
+          MCP_CHANGED: ${{ needs.changes.outputs.mcp }}
+        run: |
+          set -euo pipefail
+          echo "changes=$CHANGES_RESULT mcp=$MCP_CHANGED adapter=$ADAPTER_RESULT"
+          if [ "$CHANGES_RESULT" != "success" ]; then
+            echo "Change detection did not succeed." >&2
+            exit 1
+          fi
+          case "$ADAPTER_RESULT" in
+            success) ;;
+            skipped)
+              if [ "$MCP_CHANGED" = "true" ]; then
+                echo "The adapter changed but its job did not run." >&2
+                exit 1
+              fi
+              ;;
+            *)
+              echo "The adapter job ended with: $ADAPTER_RESULT" >&2
+              exit 1
+              ;;
+          esac

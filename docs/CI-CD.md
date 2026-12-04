@@ -37,7 +37,17 @@ The integration and browser harnesses create isolated PostgreSQL 16 containers w
 
 ## MCP adapter CI
 
-`.github/workflows/mcp-adapter.yml` (workflow name "MCP adapter") runs `npm ci`, tests, typecheck, build, and a runtime `npm audit` inside `integrations/mcp` for pull requests and `main` pushes that touch that package or the workflow. It has `contents: read` only, no `id-token`, no secrets, no environment, and checks out without persisted credentials. Because the automatic release listens only to the workflow named `CI`, this workflow can never start a production release; it is also not a required gate for one.
+`.github/workflows/mcp-adapter.yml` (workflow name "MCP adapter") runs `npm ci`, tests, typecheck, build, and a runtime `npm audit` inside `integrations/mcp`. It has `contents: read` only, no `id-token`, no secrets, no environment, and checks out without persisted credentials. Because the automatic release listens only to the workflow named `CI`, this workflow can never start a production release.
+
+The workflow runs on every pull request and `main` push, with no workflow-level path filter, so its checks always report and a required check never waits on a workflow that did not start. Its jobs:
+
+| Job                                       | Behaviour                                                                                                                                                                                                                                                                                                   |
+| ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Detect MCP adapter changes`              | Diffs the pull request's base commit (or the push's previous commit) against the checked-out commit, using plain `git` and no third-party action. Changes under `integrations/mcp/` or to the workflow itself mark the adapter as changed. A missing, all-zero, or unavailable base also counts as changed. |
+| `Adapter install, test, typecheck, build` | Runs only when the adapter changed, and is shown as skipped otherwise.                                                                                                                                                                                                                                      |
+| `MCP adapter result`                      | Always runs. Passes when the adapter job passed, or was skipped because nothing changed. Fails when change detection failed, or the adapter job failed, was cancelled, or was skipped despite changes.                                                                                                      |
+
+If branch protection is enabled, require `MCP adapter result`, not the adapter job itself: a skipped job satisfies a required check, but only the result job also turns red when change detection fails.
 
 ## GitHub OIDC trust
 
