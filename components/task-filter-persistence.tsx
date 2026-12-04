@@ -2,18 +2,12 @@
 
 import { useEffect } from "react";
 import { useRouter } from "next/navigation";
-import {
-  planTaskFilterPersistence,
-  taskFilterStorageKey
-} from "@/features/tasks/filters";
+import { applyTaskFilterPersistence } from "@/features/tasks/filters";
+import { browserStorage } from "@/lib/browser-storage";
 
-function storage() {
-  try {
-    return window.localStorage;
-  } catch {
-    return undefined;
-  }
-}
+// Survives client-side navigation, so a Reset that could not clear storage
+// still sticks until the page is reloaded.
+const memory = { suppressRestore: false };
 
 /**
  * Remembers the last-used task filters in this browser and restores them when
@@ -37,21 +31,12 @@ export function TaskFilterPersistence({
 }) {
   const router = useRouter();
   useEffect(() => {
-    const store = storage();
-    try {
-      const plan = planTaskFilterPersistence({
-        query,
-        explicit,
-        reset,
-        edit,
-        stored: store?.getItem(taskFilterStorageKey)
-      });
-      if (plan.storage === "set") store?.setItem(taskFilterStorageKey, query);
-      if (plan.storage === "remove") store?.removeItem(taskFilterStorageKey);
-      if (plan.replace) router.replace(plan.replace, { scroll: false });
-    } catch {
-      // Storage can be blocked or full; filters still work from the URL.
-    }
+    applyTaskFilterPersistence(
+      { query, explicit, reset, edit },
+      browserStorage(),
+      (href) => router.replace(href, { scroll: false }),
+      memory
+    );
   }, [query, explicit, reset, edit, router]);
   return null;
 }

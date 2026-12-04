@@ -549,6 +549,30 @@ try {
     `${filterMarker} delta`
   ]);
 
+  // Quick capture while filtered: a matching task appears in the filtered
+  // list, a non-matching one is saved but stays hidden, filters stay put.
+  await capture(`${filterMarker} epsilon`);
+  assertFilterUrl({ edit: false });
+  await assertFilterControls();
+  const hiddenCapture = `Unfiltered capture ${unique}`;
+  await quickForm.locator('input[name="title"]').fill(hiddenCapture);
+  await quickForm.getByRole("button", { name: "Add task" }).click();
+  await page.waitForFunction(
+    () => document.querySelector("input#quick-title")?.value === ""
+  );
+  await page.waitForLoadState("networkidle");
+  assert.equal(
+    await page.getByRole("link", { name: hiddenCapture }).count(),
+    0
+  );
+  assertFilterUrl({ edit: false });
+  await assertFilterControls();
+  assert.deepEqual(await visibleFilterTasks(), [
+    `${filterMarker} alpha edited`,
+    `${filterMarker} delta`,
+    `${filterMarker} epsilon`
+  ]);
+
   // Navigating away and back through the sidebar restores the filters.
   await goto("/notes");
   await Promise.all([
@@ -560,7 +584,8 @@ try {
   await assertFilterControls();
   assert.deepEqual(await visibleFilterTasks(), [
     `${filterMarker} alpha edited`,
-    `${filterMarker} delta`
+    `${filterMarker} delta`,
+    `${filterMarker} epsilon`
   ]);
 
   // A fresh load of bare /tasks restores them too.
@@ -589,8 +614,135 @@ try {
     ""
   );
   await page.getByRole("link", { name: `${filterMarker} beta` }).waitFor();
+  await page.getByRole("link", { name: hiddenCapture }).waitFor();
   await goto("/tasks");
   assert.equal(new URL(page.url()).search, "");
+
+  // A full-length (200 code point) non-ASCII search survives storage and
+  // restore, even though its encoded form is well over 1,000 characters.
+  const unicodeSearch = "検索🚀".repeat(66) + "検索";
+  assert.equal(Array.from(unicodeSearch).length, 200);
+  await filterForm.locator('input[name="q"]').fill(unicodeSearch);
+  await Promise.all([
+    page.waitForURL(/[?&]q=/),
+    filterForm.getByRole("button", { name: "Filter" }).click()
+  ]);
+  await page.waitForLoadState("networkidle");
+  const storedUnicode = await page.evaluate(
+    (key) => localStorage.getItem(key),
+    taskFilterStorageKey
+  );
+  assert.ok(storedUnicode && storedUnicode.length > 1000);
+  await goto("/notes");
+  await Promise.all([
+    page.waitForURL(/\/tasks\?q=/),
+    page.getByRole("link", { name: "Tasks", exact: true }).first().click()
+  ]);
+  await page.waitForLoadState("networkidle");
+  assert.equal(new URL(page.url()).searchParams.get("q"), unicodeSearch);
+  assert.equal(
+    await filterForm.locator('input[name="q"]').inputValue(),
+    unicodeSearch
+  );
+  await Promise.all([
+    page.waitForURL((url) => url.pathname === "/tasks" && url.search === ""),
+    filterForm.getByRole("link", { name: "Reset filters" }).click()
+  ]);
+  await page.waitForLoadState("networkidle");
+
+  // A saved filter for a tag that is later deleted falls back cleanly.
+  const filterTagName = `filter-tag-${unique}`;
+  await goto("/tags");
+  await page.locator('input[name="name"]').first().fill(filterTagName);
+  await page.getByRole("button", { name: "Add tag" }).click();
+  await page.locator(`input[name="name"][value="${filterTagName}"]`).waitFor();
+  await goto("/tasks");
+  await filterForm
+    .locator('select[name="tagId"]')
+    .selectOption({ label: filterTagName });
+  await filterForm.locator('select[name="status"]').selectOption("todo");
+  await Promise.all([
+    page.waitForURL(/[?&]tagId=[^&]+/),
+    filterForm.getByRole("button", { name: "Filter" }).click()
+  ]);
+  await page.waitForLoadState("networkidle");
+  await goto("/tags");
+  const filterTagCard = page
+    .locator("form")
+    .filter({
+      has: page.locator(`input[name="name"][value="${filterTagName}"]`)
+    })
+    .locator("..");
+  await filterTagCard.getByRole("button", { name: "Delete" }).click();
+  await filterTagCard.getByRole("button", { name: "Confirm delete" }).click();
+  await page
+    .locator(`input[name="name"][value="${filterTagName}"]`)
+    .waitFor({ state: "detached" });
+  await Promise.all([
+    page.waitForURL(/\/tasks\?/),
+    page.getByRole("link", { name: "Tasks", exact: true }).first().click()
+  ]);
+  await page.waitForLoadState("networkidle");
+  // The tag filter is dropped, the rest is kept, and the controls agree.
+  assert.equal(
+    await filterForm.locator('select[name="tagId"]').inputValue(),
+    ""
+  );
+  assert.equal(
+    await filterForm.locator('select[name="status"]').inputValue(),
+    "todo"
+  );
+  await page.getByRole("link", { name: `${filterMarker} delta` }).waitFor();
+  await page.waitForFunction(
+    (key) => localStorage.getItem(key) === "status=todo",
+    taskFilterStorageKey
+  );
+  await Promise.all([
+    page.waitForURL((url) => url.pathname === "/tasks" && url.search === ""),
+    filterForm.getByRole("link", { name: "Reset filters" }).click()
+  ]);
+  await page.waitForLoadState("networkidle");
+
+  // Reset still works when every localStorage call throws.
+  const blockedPage = await context.newPage();
+  blockedPage.on("pageerror", (error) =>
+    errors.push(`blocked page: ${error.message}`)
+  );
+  await blockedPage.addInitScript(() => {
+    const blocked = () => {
+      throw new DOMException("Storage blocked", "SecurityError");
+    };
+    Object.defineProperty(window, "localStorage", { get: blocked });
+  });
+  await blockedPage.goto("/tasks?status=todo");
+  await blockedPage.waitForLoadState("networkidle");
+  assert.equal(
+    await blockedPage.evaluate(() => {
+      try {
+        return typeof window.localStorage;
+      } catch {
+        return "blocked";
+      }
+    }),
+    "blocked"
+  );
+  const blockedFilters = blockedPage.locator('form[aria-label="Task filters"]');
+  assert.equal(
+    await blockedFilters.locator('select[name="status"]').inputValue(),
+    "todo"
+  );
+  await Promise.all([
+    blockedPage.waitForURL(
+      (url) => url.pathname === "/tasks" && url.search === ""
+    ),
+    blockedFilters.getByRole("link", { name: "Reset filters" }).click()
+  ]);
+  await blockedPage.waitForLoadState("networkidle");
+  assert.equal(
+    await blockedFilters.locator('select[name="status"]').inputValue(),
+    ""
+  );
+  await blockedPage.close();
 
   await goto("/notes");
   await page.locator('form input[name="title"]').first().fill(noteTitle);

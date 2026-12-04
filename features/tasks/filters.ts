@@ -45,6 +45,25 @@ function read(params: RawParams, key: string) {
   return typeof first === "string" ? first.trim() : "";
 }
 
+/** Longest search kept, in Unicode code points (not UTF-16 units or bytes). */
+export const maxTaskSearchLength = 200;
+const maxTagIdLength = 128;
+/**
+ * Upper bound for a stored query string. The worst case is a full search of
+ * 4-byte characters (12 percent-encoded chars each) plus an encoded tag id and
+ * the short keys, about 2,900 chars; this leaves headroom while still refusing
+ * arbitrarily large values.
+ */
+export const maxStoredTaskFilterLength = 4096;
+
+/** Truncates by code point so a surrogate pair is never split. */
+function clampSearch(value: string) {
+  const points = Array.from(value);
+  return points.length > maxTaskSearchLength
+    ? points.slice(0, maxTaskSearchLength).join("").trim()
+    : value;
+}
+
 const oneOf = <T extends string>(list: readonly T[], value: string) =>
   (list as readonly string[]).includes(value) ? (value as T) : undefined;
 
@@ -57,8 +76,9 @@ export function parseTaskFilters(
   params: RawParams,
   tagIds?: readonly string[]
 ): TaskListFilters {
-  const q = read(params, "q").slice(0, 200);
-  const tagId = read(params, "tagId");
+  const q = clampSearch(read(params, "q"));
+  const rawTagId = read(params, "tagId");
+  const tagId = rawTagId.length <= maxTagIdLength ? rawTagId : "";
   return {
     q: q || undefined,
     status: oneOf(taskStatuses, read(params, "status")),
@@ -101,7 +121,7 @@ export function tasksHref(
 
 /** Validates a stored query string; returns the canonical form or "". */
 export function sanitizeStoredTaskFilters(stored: string | null | undefined) {
-  if (!stored || stored.length > 1000) return "";
+  if (!stored || stored.length > maxStoredTaskFilterLength) return "";
   return taskFilterQuery(parseTaskFilters(new URLSearchParams(stored)));
 }
 
@@ -166,4 +186,59 @@ export function planTaskFilterPersistence(input: {
   const next = new URLSearchParams(saved);
   if (input.edit) next.set("edit", input.edit);
   return { storage: "keep", replace: `/tasks?${next}` };
+}
+
+type StorageLike = Pick<Storage, "getItem" | "setItem" | "removeItem">;
+
+/** Runs a storage call, treating any exception as "storage unavailable". */
+function attempt<T>(run: () => T): { ok: true; value: T } | { ok: false } {
+  try {
+    return { ok: true, value: run() };
+  } catch {
+    return { ok: false };
+  }
+}
+
+/**
+ * Applies the persistence plan against a possibly broken Storage. Every
+ * storage call is isolated, so a throwing getItem/setItem/removeItem never
+ * stops the URL change; Reset in particular always returns to bare /tasks.
+ *
+ * `memory.suppressRestore` covers the case where saved filters could not be
+ * cleared: it stops them being restored for the rest of this page session.
+ */
+export function applyTaskFilterPersistence(
+  input: {
+    query: string;
+    explicit: boolean;
+    reset: boolean;
+    edit?: string;
+  },
+  store: StorageLike | undefined,
+  replace: (href: string) => void,
+  memory: { suppressRestore: boolean }
+) {
+  const read = store
+    ? attempt(() => store.getItem(taskFilterStorageKey))
+    : ({ ok: false } as const);
+  const plan = planTaskFilterPersistence({
+    ...input,
+    stored: read.ok && !memory.suppressRestore ? read.value : null
+  });
+  if (plan.storage === "set") {
+    const saved = store
+      ? attempt(() => store.setItem(taskFilterStorageKey, input.query)).ok
+      : false;
+    // An older value may still be stored if this write failed.
+    if (saved) memory.suppressRestore = false;
+  } else if (plan.storage === "remove") {
+    const removed = store
+      ? attempt(() => store.removeItem(taskFilterStorageKey)).ok ||
+        attempt(() => store.setItem(taskFilterStorageKey, "")).ok
+      : true;
+    // If the saved value may still be there, never restore it in this session.
+    memory.suppressRestore = !removed;
+  }
+  if (plan.replace) replace(plan.replace);
+  return plan;
 }
