@@ -56,7 +56,11 @@ export class PersonalHubClient {
       if (value !== undefined && value !== "")
         url.searchParams.set(key, String(value));
 
+    // One deadline covers the request and reading the whole response body,
+    // so a server that sends headers and then stalls cannot hang a tool call.
+    const signal = AbortSignal.timeout(this.config.timeoutMs);
     let response: Response;
+    let body: unknown;
     try {
       response = await this.fetchImpl(url, {
         method: "GET",
@@ -68,24 +72,28 @@ export class PersonalHubClient {
         // Never follow redirects: a redirect could forward the bearer token
         // to another host.
         redirect: "error",
-        signal: AbortSignal.timeout(this.config.timeoutMs)
+        signal
       });
     } catch (error) {
-      if (error instanceof Error && error.name === "TimeoutError")
-        throw new PersonalHubApiError(
-          "TIMEOUT",
-          "PersonalHub did not respond in time."
-        );
-      throw new PersonalHubApiError(
-        "NETWORK_ERROR",
+      throw transportFailure(
+        error,
+        signal,
         "PersonalHub could not be reached."
       );
     }
-
-    const body = await readJson(
-      response,
-      this.config.maxResponseBytes ?? defaultMaxResponseBytes
-    );
+    try {
+      body = await readJson(
+        response,
+        this.config.maxResponseBytes ?? defaultMaxResponseBytes,
+        signal
+      );
+    } catch (error) {
+      throw transportFailure(
+        error,
+        signal,
+        "The connection to PersonalHub was interrupted."
+      );
+    }
     if (!response.ok) throw errorFor(response.status, body);
 
     const parsed = schema.safeParse(body);
@@ -96,6 +104,49 @@ export class PersonalHubClient {
       );
     return parsed.data as z.infer<T>;
   }
+}
+
+/**
+ * Maps a failure while fetching or reading the body to a generic error. The
+ * deadline is checked first because runtimes report an aborted read in
+ * different ways (TimeoutError, AbortError, or a plain TypeError). Underlying
+ * messages, which can name internal hosts, are never forwarded.
+ */
+function transportFailure(
+  error: unknown,
+  signal: AbortSignal,
+  networkMessage: string
+) {
+  if (error instanceof PersonalHubApiError) return error;
+  if (
+    signal.aborted ||
+    (error instanceof Error && error.name === "TimeoutError")
+  )
+    return new PersonalHubApiError(
+      "TIMEOUT",
+      "PersonalHub did not respond in time."
+    );
+  return new PersonalHubApiError("NETWORK_ERROR", networkMessage);
+}
+
+/** Rejects with the signal's reason as soon as it aborts. */
+function untilAborted<T>(promise: Promise<T>, signal?: AbortSignal) {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.reject(signal.reason);
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason);
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      }
+    );
+  });
 }
 
 const tooLarge = () =>
@@ -109,8 +160,15 @@ const tooLarge = () =>
  * exceeded, cancelling the stream so the rest is never downloaded or buffered.
  * Content-Length is only an early hint: a missing or understated header cannot
  * bypass the limit because the bytes actually received are counted.
+ *
+ * When `signal` aborts, a pending read is abandoned and the stream cancelled,
+ * even if the runtime does not tie the body to the request's signal.
  */
-export async function readBodyWithin(response: Response, limit: number) {
+export async function readBodyWithin(
+  response: Response,
+  limit: number,
+  signal?: AbortSignal
+) {
   const declared = response.headers.get("content-length");
   if (declared !== null && /^\d+$/.test(declared) && Number(declared) > limit) {
     await response.body?.cancel().catch(() => {});
@@ -122,22 +180,27 @@ export async function readBodyWithin(response: Response, limit: number) {
   let received = 0;
   try {
     for (;;) {
-      const { done, value } = await reader.read();
+      const { done, value } = await untilAborted(reader.read(), signal);
       if (done) break;
       received += value.byteLength;
-      if (received > limit) {
-        await reader.cancel().catch(() => {});
-        throw tooLarge();
-      }
+      if (received > limit) throw tooLarge();
       chunks.push(value);
     }
+  } catch (error) {
+    // Stop the download on any failure: oversize, deadline, or broken stream.
+    await reader.cancel().catch(() => {});
+    throw error;
   } finally {
     reader.releaseLock();
   }
   return new TextDecoder().decode(Buffer.concat(chunks));
 }
 
-async function readJson(response: Response, limit: number): Promise<unknown> {
+async function readJson(
+  response: Response,
+  limit: number,
+  signal?: AbortSignal
+): Promise<unknown> {
   const contentType = response.headers.get("content-type") ?? "";
   if (!/^application\/json\b/i.test(contentType)) {
     // Never download a body we will not parse.
@@ -148,7 +211,7 @@ async function readJson(response: Response, limit: number): Promise<unknown> {
       "PersonalHub returned a non-JSON response."
     );
   }
-  const text = await readBodyWithin(response, limit);
+  const text = await readBodyWithin(response, limit, signal);
   try {
     return JSON.parse(text);
   } catch {
@@ -175,17 +238,71 @@ function errorFor(status: number, body: unknown) {
     );
   if (status === 404)
     return new PersonalHubApiError("NOT_FOUND", "The record was not found.");
-  if (status === 422 || status === 400)
+  if (status === 422 || status === 400) {
+    const fields = safeValidationFields(detail?.fields);
     return new PersonalHubApiError(
       "VALIDATION_ERROR",
-      truncate(detail?.message ?? "PersonalHub rejected the request."),
-      detail?.fields
+      fields
+        ? "PersonalHub rejected one or more request parameters."
+        : "PersonalHub rejected the request.",
+      fields
     );
+  }
   return new PersonalHubApiError(
     "UNAVAILABLE",
     `PersonalHub is unavailable (HTTP ${status}).`
   );
 }
 
-const truncate = (value: string) =>
-  value.length > 300 ? `${value.slice(0, 300)}…` : value;
+/**
+ * Adapter-owned descriptions for the query parameters this adapter sends.
+ * Upstream validation messages and descriptions are never forwarded to the
+ * agent: only the names of rejected parameters are read from the response,
+ * and only names on this list are reported, using the tool's own parameter
+ * name and the description below.
+ */
+export const validationFieldDescriptions: Readonly<
+  Record<string, { parameter: string; description: string }>
+> = Object.freeze({
+  q: { parameter: "query", description: "The search text is not valid." },
+  status: {
+    parameter: "status",
+    description: "The status filter is not valid."
+  },
+  priority: {
+    parameter: "priority",
+    description: "The priority filter is not valid."
+  },
+  projectId: {
+    parameter: "projectId",
+    description: "The project id is not valid."
+  },
+  entity: {
+    parameter: "entity",
+    description: "The entity filter is not valid."
+  },
+  since: {
+    parameter: "since",
+    description: "The since value must be an ISO 8601 date or date-time."
+  },
+  limit: {
+    parameter: "limit",
+    description: "The limit is outside the allowed range."
+  },
+  cursor: {
+    parameter: "cursor",
+    description:
+      "The cursor is not valid or goes beyond the maximum depth. Repeat the request without a cursor."
+  }
+});
+
+function safeValidationFields(fields: Record<string, string> | undefined) {
+  if (!fields) return undefined;
+  const safe: Record<string, string> = {};
+  for (const name of Object.keys(fields)) {
+    if (!Object.hasOwn(validationFieldDescriptions, name)) continue;
+    const known = validationFieldDescriptions[name];
+    safe[known.parameter] = known.description;
+  }
+  return Object.keys(safe).length > 0 ? safe : undefined;
+}

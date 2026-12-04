@@ -48,7 +48,7 @@ In PersonalHub, open **Settings → API tokens** and create a token with only th
 | `PERSONALHUB_API_URL`                | yes      | PersonalHub origin or its `/api/v1` base. HTTPS is required except for `localhost`.                     |
 | `PERSONALHUB_API_TOKEN`              | yes      | A `phv1.…` token with the `read` scope.                                                                 |
 | `PERSONALHUB_MCP_TOOLS`              | no       | Comma-separated groups: `today`, `upcoming`, `tasks`, `projects`, `activity`. Default `today,upcoming`. |
-| `PERSONALHUB_API_TIMEOUT_MS`         | no       | Request timeout, 1000–60000. Default 10000.                                                             |
+| `PERSONALHUB_API_TIMEOUT_MS`         | no       | Deadline for the whole request, including reading the body, 1000–60000. Default 10000.                  |
 | `PERSONALHUB_API_MAX_RESPONSE_BYTES` | no       | Largest response body accepted, 65536–16777216. Default 2097152 (2 MiB).                                |
 
 Keep the token out of files that are committed or synced. Most MCP clients take an `env` block; prefer one that reads from your shell environment or a secrets manager over pasting the value into a shared config file.
@@ -76,6 +76,10 @@ For Hermes or any other agent that already has its own adapter, compare tool nam
 ## Errors
 
 Tool failures are returned as MCP tool errors with a short code and message, for example `UNAUTHORIZED: PersonalHub rejected the API token…`. Codes: `UNAUTHORIZED`, `INSUFFICIENT_SCOPE`, `NOT_FOUND`, `VALIDATION_ERROR`, `UNAVAILABLE`, `TIMEOUT`, `NETWORK_ERROR`, `INVALID_RESPONSE`. Messages never include the token, raw response bodies, or network internals. The adapter refuses HTTP redirects so the token cannot be forwarded to another host. Response bodies are read as a stream and the download is cancelled as soon as it exceeds `PERSONALHUB_API_MAX_RESPONSE_BYTES`; a missing or wrong `Content-Length` header cannot bypass the limit. Diagnostics are written to stderr; stdout is reserved for the MCP protocol.
+
+`PERSONALHUB_API_TIMEOUT_MS` is one deadline for the request and the whole response body. A server that sends headers and then stalls returns `TIMEOUT`, and the download is cancelled. A connection that drops part-way through the body returns `NETWORK_ERROR`.
+
+Validation errors use the adapter's own text. The API's message and field descriptions are never forwarded, because they are not under the adapter's control and would reach the agent as instructions. The adapter reads only the names of the rejected parameters and reports those on a fixed list (`query`, `status`, `priority`, `projectId`, `entity`, `since`, `limit`, `cursor`) with its own description from `validationFieldDescriptions` in `src/client.ts`. Other names are dropped, and if none are known the error is a generic `VALIDATION_ERROR: PersonalHub rejected the request.`
 
 ## Develop
 
