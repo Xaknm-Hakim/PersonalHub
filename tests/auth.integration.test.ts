@@ -127,6 +127,101 @@ describe("single-owner authentication", () => {
   });
 });
 
+describe("login throttling under concurrency", () => {
+  beforeEach(clearSecurityData);
+
+  it("cannot be bypassed by a burst of parallel wrong-password attempts", async () => {
+    await bootstrapOwner("correct horse battery staple");
+    const results = await Promise.all(
+      Array.from({ length: 20 }, () =>
+        loginOwner("wrong password", "burst-client")
+      )
+    );
+    const verified = results.filter(
+      (result) => !result.ok && result.reason === "INVALID_CREDENTIALS"
+    );
+    expect(verified).toHaveLength(5);
+    expect(
+      results.filter((result) => !result.ok && result.reason === "RATE_LIMITED")
+    ).toHaveLength(15);
+    // While blocked, even the correct password is refused without verification.
+    expect(
+      await loginOwner("correct horse battery staple", "burst-client")
+    ).toEqual({ ok: false, reason: "RATE_LIMITED" });
+    // Other clients are unaffected.
+    expect(
+      await loginOwner("correct horse battery staple", "other-client")
+    ).toMatchObject({ ok: true });
+  });
+
+  it("starts a fresh window after the failure window expires", async () => {
+    await bootstrapOwner("correct horse battery staple");
+    for (let attempt = 0; attempt < 4; attempt++)
+      await loginOwner("wrong password", "slow-client");
+    await prisma.loginThrottle.updateMany({
+      data: { windowStart: new Date(Date.now() - 16 * 60 * 1000) }
+    });
+    for (let attempt = 0; attempt < 5; attempt++)
+      expect(await loginOwner("wrong password", "slow-client")).toEqual({
+        ok: false,
+        reason: "INVALID_CREDENTIALS"
+      });
+    expect(await loginOwner("wrong password", "slow-client")).toEqual({
+      ok: false,
+      reason: "RATE_LIMITED"
+    });
+  });
+});
+
+describe("login throttling with a non-UTC database session", () => {
+  beforeEach(clearSecurityData);
+  afterAll(async () => {
+    const [{ name }] = await prisma.$queryRaw<
+      { name: string }[]
+    >`SELECT current_database() AS name`;
+    await prisma.$executeRawUnsafe(`ALTER DATABASE "${name}" RESET timezone`);
+    await prisma.$disconnect();
+  });
+
+  it("blocks and expires correctly regardless of the session TimeZone", async () => {
+    const [{ name }] = await prisma.$queryRaw<
+      { name: string }[]
+    >`SELECT current_database() AS name`;
+    await prisma.$executeRawUnsafe(
+      `ALTER DATABASE "${name}" SET timezone TO 'Pacific/Kiritimati'`
+    );
+    // New connections pick up the database default.
+    await prisma.$disconnect();
+    const [{ zone }] = await prisma.$queryRaw<
+      { zone: string }[]
+    >`SELECT current_setting('TimeZone') AS zone`;
+    expect(zone).toBe("Pacific/Kiritimati");
+
+    await bootstrapOwner("correct horse battery staple");
+    for (let attempt = 0; attempt < 5; attempt++)
+      expect(await loginOwner("wrong password", "tz-client")).toEqual({
+        ok: false,
+        reason: "INVALID_CREDENTIALS"
+      });
+    expect(await loginOwner("wrong password", "tz-client")).toEqual({
+      ok: false,
+      reason: "RATE_LIMITED"
+    });
+    const row = await prisma.loginThrottle.findUniqueOrThrow({
+      where: { key: "tz-client" }
+    });
+    const blockMs = row.blockedUntil!.getTime() - Date.now();
+    expect(blockMs).toBeGreaterThan(4 * 60 * 1000);
+    expect(blockMs).toBeLessThanOrEqual(5 * 60 * 1000);
+    await prisma.loginThrottle.updateMany({
+      data: { blockedUntil: new Date(Date.now() - 1000) }
+    });
+    expect(
+      await loginOwner("correct horse battery staple", "tz-client")
+    ).toMatchObject({ ok: true });
+  });
+});
+
 describe("owner API tokens", () => {
   beforeEach(clearSecurityData);
 
