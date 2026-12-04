@@ -40,6 +40,10 @@ concurrency:
   cancel-in-progress: false
 
 env:
+  # SSM must start the command within this window or it never runs.
+  SSM_DELIVERY_TIMEOUT_SECONDS: 300
+  # Delivery 300 s + host helper budget 2700 s (HELPER_BUDGET_SECONDS) + 300 s.
+  SSM_WAIT_BUDGET_SECONDS: 3300
   AWS_REGION: ap-southeast-1
   AWS_ROLE_ARN: arn:aws:iam::210855481769:role/personalhub-production-github-deploy
   ECR_REGISTRY: 210855481769.dkr.ecr.ap-southeast-1.amazonaws.com
@@ -47,10 +51,6 @@ env:
   SSM_DOCUMENT: personalhub-production-deploy
   INSTANCE_ID: i-0c60a9a2bca804257
   DEPLOY_SHA: ${{ inputs.image_sha }}
-  # SSM must start the command within this window or it never runs.
-  SSM_DELIVERY_TIMEOUT_SECONDS: 300
-  # Delivery 300 s + host helper budget 2700 s (HELPER_BUDGET_SECONDS) + 300 s.
-  SSM_WAIT_BUDGET_SECONDS: 3300
   REQUIRE_CURRENT_MAIN: ${{ inputs.require_current_main || false }}
 
 jobs:
