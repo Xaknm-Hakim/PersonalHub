@@ -41,9 +41,9 @@ concurrency:
 
 env:
   # SSM must start the command within this window or it never runs.
-  SSM_DELIVERY_TIMEOUT_SECONDS: 300
-  # Delivery 300 s + host helper budget 2700 s (HELPER_BUDGET_SECONDS) + 300 s.
-  SSM_WAIT_BUDGET_SECONDS: 3300
+  SSM_DELIVERY_TIMEOUT_SECONDS: 120
+  # Delivery 120 s + host helper budget 2900 s (HELPER_BUDGET_SECONDS) + 180 s.
+  SSM_WAIT_BUDGET_SECONDS: 3200
   AWS_REGION: ap-southeast-1
   AWS_ROLE_ARN: arn:aws:iam::210855481769:role/personalhub-production-github-deploy
   ECR_REGISTRY: 210855481769.dkr.ecr.ap-southeast-1.amazonaws.com
@@ -57,8 +57,8 @@ jobs:
   deploy:
     name: Validate and deploy production release
     runs-on: ubuntu-24.04
-    # Bounded above the SSM wait budget below (delivery 300 s + host helper
-    # 2700 s + 300 s margin = 3300 s) plus the verification steps before it.
+    # Bounded above the SSM wait budget (delivery 120 s + host helper
+    # 2900 s + 180 s margin = 3200 s) plus the verification steps before it.
     timeout-minutes: 70
     outputs:
       release_status: ${{ steps.outcome.outputs.release_status }}
@@ -96,7 +96,7 @@ jobs:
           role-to-assume: ${{ env.AWS_ROLE_ARN }}
           role-session-name: PersonalHubGitHubDeploy-${{ github.run_id }}
           output-credentials: false
-          # One hour covers verification plus the 3300-second SSM wait budget.
+          # One hour covers verification plus the 3200-second SSM wait budget.
           role-duration-seconds: 3600
 
       - name: Verify assumed deploy-role identity
@@ -349,7 +349,8 @@ jobs:
             # surfaced; raw Docker, AWS, or migration output is never echoed.
             safe_failure_fields='^(target-sha|failed-stage|failure-detail|disk-constrained|'
             safe_failure_fields+='disk-free-bytes|disk-required-bytes|disk-free-inodes|'
-            safe_failure_fields+='disk-required-inodes|release-switch|backup-object|migration-result|'
+            safe_failure_fields+='disk-required-inodes|operation-outcome|unreconciled-operation|'
+            safe_failure_fields+='release-switch|backup-object|migration-result|'
             safe_failure_fields+='app-health|application-rollback|deployment-result)='
             safe_failure_fields+='[A-Za-z0-9:/._= -]{0,200}$'
             grep -E "$safe_failure_fields" /tmp/personalhub-deploy.stderr \
@@ -365,6 +366,11 @@ jobs:
               while IFS= read -r line; do
                 printf -- '- `%s`\n' "$line"
               done < /tmp/personalhub-deploy.failure
+              if grep -Fxq 'operation-outcome=UNKNOWN' /tmp/personalhub-deploy.failure; then
+                printf '\nA host backup or migration outcome is UNKNOWN. Further deployments are '
+                printf 'refused until an operator runs `personalhub-deploy --reconcile` '
+                printf '(docs/PRODUCTION.md, "Unreconciled backup or migration").\n'
+              fi
             } >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi

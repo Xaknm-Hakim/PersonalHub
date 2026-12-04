@@ -33,6 +33,13 @@ PREVIOUS_RELEASE_ENV = Path("{{ personalhub_config_root }}/previous-release.env"
 COMPOSE_FILE = Path("{{ personalhub_root }}/compose/compose.production.yml")
 BACKUP_WORK_ROOT = "{{ personalhub_backup_work_root }}"
 LOCK_FILE = Path("/run/lock/personalhub-deploy.lock")
+# Written before a backup or migration starts and removed only after its
+# terminal state is verified. While it exists every deployment, cleanup, and
+# record attempt is refused, even after the lock is released or the helper was
+# killed, until an operator reconciles with --reconcile.
+STATE_DIR = Path("/var/lib/personalhub-deploy")
+UNRECONCILED_MARKER = STATE_DIR / "unreconciled-operation"
+MIGRATION_LABEL = "com.personalhub.role=migration"
 BACKUP_SERVICE = "personalhub-postgres-backup.service"
 BACKUP_URI_PATTERN = re.compile(
     r"^s3://{{ personalhub_backup_bucket }}/{{ personalhub_backup_prefix }}/"
@@ -56,14 +63,21 @@ PREVIOUS_RELEASE_KEY = "PERSONALHUB_PREVIOUS_IMAGE"
 # switch, health-check, and still roll back; when that reserve would be
 # breached it stops before the switch with failure-detail=budget.
 # ---------------------------------------------------------------------------
-HELPER_BUDGET_SECONDS = 2700
+HELPER_BUDGET_SECONDS = 2900
 COMMAND_TIMEOUT_SECONDS = 60
 HEALTH_COMMAND_TIMEOUT_SECONDS = 20
-PULL_TIMEOUT_SECONDS = 900
-# The backup unit's TimeoutStartSec is 15 minutes; the client waits slightly
-# longer so systemd, not the helper, terminates an overrunning backup.
-BACKUP_TIMEOUT_SECONDS = 960
-MIGRATION_TIMEOUT_SECONDS = 600
+PULL_TIMEOUT_SECONDS = 600
+# Effective backup unit timeouts the helper requires (systemctl show). systemd,
+# not the helper, terminates an overrunning backup: TimeoutStartSec kills it and
+# TimeoutStopSec bounds the kill. The helper waits for both plus a margin to
+# observe the terminal state.
+BACKUP_UNIT_START_TIMEOUT_SECONDS = 600
+BACKUP_UNIT_STOP_TIMEOUT_SECONDS = 30
+RECONCILE_MARGIN_SECONDS = 60
+BACKUP_POLL_SECONDS = 5
+# The migration container is never interrupted by the helper: interrupting
+# Prisma mid-migration can leave the database in a partly applied state.
+MIGRATION_TIMEOUT_SECONDS = 480
 RECREATE_TIMEOUT_SECONDS = 180
 HEALTH_TIMEOUT_SECONDS = 180
 HEALTH_POLL_SECONDS = 5
@@ -73,6 +87,8 @@ SWITCH_PHASE_SECONDS = RECREATE_TIMEOUT_SECONDS + HEALTH_TIMEOUT_SECONDS + HEALT
 # Time kept back before the switch: the switch itself plus a full rollback.
 SWITCH_ROLLBACK_RESERVE_SECONDS = 2 * SWITCH_PHASE_SECONDS
 MINIMUM_STAGE_SECONDS = 30
+# Full time a migration may need: execution plus observing its terminal state.
+MIGRATION_REQUIRED_SECONDS = MIGRATION_TIMEOUT_SECONDS + RECONCILE_MARGIN_SECONDS
 CLEANUP_COMMAND_TIMEOUT_SECONDS = 60
 
 # ---------------------------------------------------------------------------
@@ -143,6 +159,8 @@ FAILURE_DETAILS = frozenset(name for name, _ in FAILURE_CATEGORIES) | {
     "launch",
     "budget",
     "no-inodes",
+    "unit-config",
+    "outcome-unknown",
 }
 
 
@@ -196,6 +214,7 @@ class DeploymentError(Exception):
         detail: str | None = None,
         *,
         switch_attempted: bool = False,
+        unknown_operation: str | None = None,
     ) -> None:
         super().__init__(stage)
         self.stage = stage
@@ -203,6 +222,9 @@ class DeploymentError(Exception):
         self.detail = detail if detail in FAILURE_DETAILS else None
         # True only once the transaction began replacing the running release.
         self.switch_attempted = switch_attempted
+        # "backup" or "migration" when that operation's outcome is unknown and
+        # the unreconciled marker was left in place.
+        self.unknown_operation = unknown_operation if unknown_operation in ("backup", "migration") else None
 
 
 class Operations(Protocol):
@@ -254,6 +276,44 @@ def parse_release_file(text: str, key: str, stage: str) -> Release:
         return parse_release_reference(values[0])
     except DeploymentError as error:
         raise DeploymentError(stage) from error
+
+
+_TIMESPAN_UNITS = {
+    "us": 1e-6, "usec": 1e-6, "ms": 1e-3, "msec": 1e-3, "s": 1, "sec": 1,
+    "min": 60, "m": 60, "h": 3600, "hr": 3600, "d": 86400,
+}
+
+
+def parse_systemd_timespan(value: str) -> float | None:
+    """Parse systemctl show's TimeoutStartUSec/TimeoutStopUSec (e.g. '10min', '1min 30s').
+
+    Returns None for 'infinity', empty, or anything unrecognised.
+    """
+    tokens = value.strip().split()
+    if not tokens:
+        return None
+    total = 0.0
+    for token in tokens:
+        match = re.fullmatch(r"([0-9]+)(us|usec|ms|msec|s|sec|min|m|h|hr|d)", token)
+        if not match:
+            return None
+        total += int(match.group(1)) * _TIMESPAN_UNITS[match.group(2)]
+    return total
+
+
+def parse_properties(output: bytes | str) -> dict[str, str]:
+    text = output.decode("utf-8", errors="replace") if isinstance(output, bytes) else output
+    properties: dict[str, str] = {}
+    for line in text.splitlines():
+        key, separator, value = line.partition("=")
+        if separator:
+            properties[key] = value
+    return properties
+
+
+def backup_required_seconds(start_timeout: float, stop_timeout: float) -> float:
+    """Wait allowance for one backup: execution, systemd termination, reconciliation."""
+    return start_timeout + stop_timeout + RECONCILE_MARGIN_SECONDS
 
 
 def classify_failure(output: bytes | str | None) -> str:
@@ -515,11 +575,17 @@ def deploy_transaction(sha: str, operations: Operations) -> DeploymentResult:
 class Budget:
     """Monotonic deadline for the whole helper run."""
 
-    def __init__(self, seconds: float = HELPER_BUDGET_SECONDS) -> None:
-        self.deadline = time.monotonic() + seconds
+    def __init__(self, seconds: float = HELPER_BUDGET_SECONDS, clock=time.monotonic) -> None:
+        self.clock = clock
+        self.deadline = clock() + seconds
 
     def remaining(self) -> float:
-        return self.deadline - time.monotonic()
+        return self.deadline - self.clock()
+
+    def require(self, seconds: float, stage: str) -> None:
+        """Refuse to start an operation that cannot finish inside the budget."""
+        if self.remaining() < seconds:
+            raise DeploymentError(stage, detail="budget")
 
     def timeout(self, cap: float, reserve: float, stage: str) -> float:
         available = self.remaining() - reserve
@@ -559,13 +625,16 @@ class CommandRunner:
 
 
 class ProductionOperations:
-    def __init__(self) -> None:
+    def __init__(self, clock=time.monotonic, sleep=time.sleep) -> None:
         self.runner = CommandRunner()
-        self.budget = Budget()
+        self.clock = clock
+        self.sleep = sleep
+        self.budget = Budget(clock=clock)
         self.persistent_container_ids: dict[str, str] = {}
         self.expected_app_release: Release | None = None
         self.backup_object = "NOT_CREATED"
         self.migration = "NOT_RUN"
+        self.target_sha = "0" * 40
         self.disk_check: FilesystemCheck | None = None
         self.cleanup_report: CleanupReport | None = None
 
@@ -672,6 +741,7 @@ class ProductionOperations:
         return parse_release_file(text, RELEASE_KEY, "release-validation")
 
     def preflight(self) -> Release:
+        self.require_reconciled()
         previous = self.read_current_release()
         self.expected_app_release = previous
 
@@ -903,32 +973,152 @@ class ProductionOperations:
 
     # -- backup and migration -------------------------------------------------
 
+    # -- unreconciled-operation marker -----------------------------------------
+
+    def _write_marker(self, operation: str, target_sha: str, reference: str) -> None:
+        """Record an operation before it starts; fail closed if this is impossible."""
+        data = (
+            f"operation={operation}\n"
+            f"target-sha={target_sha}\n"
+            f"reference={reference}\n"
+            f"started-at={int(time.time())}\n"
+        ).encode("utf-8")
+        try:
+            STATE_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+        except OSError as error:
+            raise DeploymentError(f"{operation}-marker") from error
+        self._atomic_write(UNRECONCILED_MARKER, data, f"{operation}-marker")
+
+    @staticmethod
+    def _clear_marker(operation: str) -> None:
+        try:
+            UNRECONCILED_MARKER.unlink()
+        except FileNotFoundError:
+            pass
+        except OSError as error:
+            # The marker stays; the next attempt is refused, which is safe.
+            raise DeploymentError(f"{operation}-marker") from error
+
+    @staticmethod
+    def read_marker() -> dict[str, str] | None:
+        try:
+            text = UNRECONCILED_MARKER.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return None
+        except OSError:
+            return {}
+        return parse_properties(text)
+
+    def require_reconciled(self) -> None:
+        """Refuse to act while an earlier backup or migration is unreconciled or active."""
+        if UNRECONCILED_MARKER.exists() or UNRECONCILED_MARKER.is_symlink():
+            raise DeploymentError("unreconciled-operation", detail="outcome-unknown")
+        running = self.runner.run(
+            [DOCKER, "container", "ls", "--quiet", "--filter", f"label={MIGRATION_LABEL}", "--filter", "status=running"],
+            "unreconciled-operation",
+            timeout=COMMAND_TIMEOUT_SECONDS,
+        )
+        if running.stdout.strip():
+            raise DeploymentError("unreconciled-operation", detail="outcome-unknown")
+
+    # -- backup and migration -------------------------------------------------
+
+    def _backup_unit_state(self, stage: str) -> dict[str, str]:
+        result = self.runner.run(
+            [
+                SYSTEMCTL,
+                "show",
+                BACKUP_SERVICE,
+                "--property=ActiveState",
+                "--property=SubState",
+                "--property=Result",
+                "--property=InvocationID",
+                "--property=TimeoutStartUSec",
+                "--property=TimeoutStopUSec",
+                "--property=NeedDaemonReload",
+            ],
+            stage,
+            timeout=COMMAND_TIMEOUT_SECONDS,
+        )
+        return parse_properties(result.stdout)
+
+    def _backup_job_queued(self, stage: str) -> bool:
+        jobs = self.runner.run(
+            [SYSTEMCTL, "list-jobs", "--no-legend", "--plain", BACKUP_SERVICE],
+            stage,
+            timeout=COMMAND_TIMEOUT_SECONDS,
+        )
+        return bool(jobs.stdout.strip())
+
+    def verify_backup_unit(self) -> float:
+        """Return the wait allowance derived from the effective unit configuration."""
+        state = self._backup_unit_state("backup-unit-config")
+        start = parse_systemd_timespan(state.get("TimeoutStartUSec", ""))
+        stop = parse_systemd_timespan(state.get("TimeoutStopUSec", ""))
+        if (
+            state.get("NeedDaemonReload") != "no"
+            or start != BACKUP_UNIT_START_TIMEOUT_SECONDS
+            or stop != BACKUP_UNIT_STOP_TIMEOUT_SECONDS
+        ):
+            raise DeploymentError("backup-unit-config", detail="unit-config")
+        return backup_required_seconds(start, stop)
+
     def create_backup(self) -> str:
-        active = self.runner.run(
-            [SYSTEMCTL, "is-active", "--quiet", BACKUP_SERVICE],
-            "backup-preflight",
-            check=False,
-            timeout=self._pre_switch(COMMAND_TIMEOUT_SECONDS, "backup-preflight"),
-        )
-        if active.returncode == 0:
+        allowance = self.verify_backup_unit()
+        # Never start a backup unless it, a whole migration, and the switch and
+        # rollback can all still finish inside the helper budget.
+        self.budget.require(allowance + MIGRATION_REQUIRED_SECONDS + SWITCH_ROLLBACK_RESERVE_SECONDS, "backup")
+
+        before = self._backup_unit_state("backup-preflight")
+        if before.get("ActiveState") not in ("inactive", "failed") or self._backup_job_queued("backup-preflight"):
             raise DeploymentError("backup-concurrent")
-        self.runner.run(
-            [SYSTEMCTL, "start", BACKUP_SERVICE],
-            "backup",
-            timeout=self._pre_switch(BACKUP_TIMEOUT_SECONDS, "backup"),
-        )
-        invocation = self.runner.run(
-            [SYSTEMCTL, "show", BACKUP_SERVICE, "--property=InvocationID", "--value"],
-            "backup-verification",
-            timeout=self._pre_switch(COMMAND_TIMEOUT_SECONDS, "backup-verification"),
-        ).stdout.decode("utf-8", errors="strict").strip()
+        previous_invocation = before.get("InvocationID", "")
+
+        self._write_marker("backup", self.target_sha, previous_invocation or "none")
+        try:
+            # --no-block: systemd owns the job; the helper observes its lifecycle.
+            self.runner.run(
+                [SYSTEMCTL, "start", "--no-block", BACKUP_SERVICE],
+                "backup",
+                timeout=COMMAND_TIMEOUT_SECONDS,
+            )
+        except DeploymentError:
+            pass  # The job may or may not be queued; the observation below decides.
+
+        deadline = self.clock() + allowance
+        invocation = ""
+        terminal: dict[str, str] | None = None
+        while True:
+            try:
+                state = self._backup_unit_state("backup")
+                queued = self._backup_job_queued("backup")
+            except DeploymentError:
+                state, queued = {}, True
+            invocation = state.get("InvocationID", "")
+            started = bool(invocation) and invocation != previous_invocation
+            if not queued and state.get("ActiveState") in ("inactive", "failed"):
+                if started:
+                    terminal = state
+                    break
+                if self.clock() - (deadline - allowance) >= COMMAND_TIMEOUT_SECONDS:
+                    # Nothing queued, nothing ran: the start request never took effect.
+                    self._clear_marker("backup")
+                    raise DeploymentError("backup")
+            if self.clock() >= deadline:
+                raise DeploymentError("backup", detail="outcome-unknown", unknown_operation="backup")
+            self.sleep(BACKUP_POLL_SECONDS)
+
+        # Terminal and observed: the marker can go whatever the result was.
+        self._clear_marker("backup")
+        if terminal.get("ActiveState") != "inactive" or terminal.get("Result") != "success":
+            raise DeploymentError("backup")
         if not INVOCATION_ID_PATTERN.fullmatch(invocation):
             raise DeploymentError("backup-verification")
         journal = self.runner.run(
             [JOURNALCTL, "--unit", BACKUP_SERVICE, f"_SYSTEMD_INVOCATION_ID={invocation}", "--output=cat", "--no-pager"],
             "backup-verification",
-            timeout=self._pre_switch(COMMAND_TIMEOUT_SECONDS, "backup-verification"),
-        ).stdout.decode("utf-8", errors="strict")
+            timeout=COMMAND_TIMEOUT_SECONDS,
+        ).stdout.decode("utf-8", errors="replace")
         objects = [line.partition("=")[2] for line in journal.splitlines() if line.startswith("backup-object=")]
         if "backup-result=PASS" not in journal.splitlines() or len(objects) != 1:
             raise DeploymentError("backup-verification")
@@ -937,27 +1127,91 @@ class ProductionOperations:
         self.backup_object = objects[0]
         return objects[0]
 
+    def _migration_container(self, name: str, stage: str) -> dict[str, object] | None:
+        result = self.runner.run(
+            [DOCKER, "container", "inspect", name],
+            stage,
+            check=False,
+            timeout=COMMAND_TIMEOUT_SECONDS,
+        )
+        if result.returncode != 0:
+            return None
+        try:
+            container = json.loads(result.stdout)[0]
+        except (IndexError, KeyError, TypeError, json.JSONDecodeError) as error:
+            raise DeploymentError(stage) from error
+        return container if isinstance(container, dict) else None
+
     def migrate(self, candidate: Release) -> None:
+        # Never start a migration that, with the switch and rollback, cannot
+        # finish and be observed inside the helper budget.
+        self.budget.require(MIGRATION_REQUIRED_SECONDS + SWITCH_ROLLBACK_RESERVE_SECONDS, "migration")
+        name = f"personalhub-migration-{candidate.sha[:12]}-{int(time.time())}"
+        self._write_marker("migration", candidate.sha, name)
+        launched = True
+        try:
+            self.runner.run(
+                [
+                    DOCKER,
+                    "run",
+                    "--detach",
+                    "--name",
+                    name,
+                    "--label",
+                    MIGRATION_LABEL,
+                    "--pull",
+                    "never",
+                    "--network",
+                    "personalhub-production-backend",
+                    "--env-file",
+                    str(RUNTIME_ENV),
+                    candidate.reference,
+                    "npx",
+                    "prisma",
+                    "migrate",
+                    "deploy",
+                ],
+                "migration",
+                timeout=COMMAND_TIMEOUT_SECONDS,
+                classify=True,
+            )
+        except DeploymentError:
+            launched = False
+
+        if launched:
+            try:
+                # docker wait returns when the container exits; the client is
+                # bounded, the container is not interrupted.
+                self.runner.run(
+                    [DOCKER, "container", "wait", name],
+                    "migration",
+                    timeout=MIGRATION_TIMEOUT_SECONDS,
+                )
+            except DeploymentError:
+                pass  # Reconciled from the container's own state below.
+
+        container = self._migration_container(name, "migration")
+        if container is None:
+            if launched:
+                # It existed and is gone without our removal: outcome unknown.
+                raise DeploymentError("migration", detail="outcome-unknown", unknown_operation="migration")
+            self._clear_marker("migration")  # Never created, so nothing ran.
+            raise DeploymentError("migration", detail="launch")
+        state = container.get("State")
+        status = state.get("Status") if isinstance(state, dict) else None
+        exit_code = state.get("ExitCode") if isinstance(state, dict) else None
+        if status != "exited" or not isinstance(exit_code, int):
+            # Still running (or unrecognised): leave it, keep the marker, do not
+            # switch, and never touch the database automatically.
+            raise DeploymentError("migration", detail="outcome-unknown", unknown_operation="migration")
+        self._clear_marker("migration")
+        if exit_code != 0:
+            raise DeploymentError("migration")  # Kept for diagnosis; terminal and known.
         self.runner.run(
-            [
-                DOCKER,
-                "run",
-                "--rm",
-                "--pull",
-                "never",
-                "--network",
-                "personalhub-production-backend",
-                "--env-file",
-                str(RUNTIME_ENV),
-                candidate.reference,
-                "npx",
-                "prisma",
-                "migrate",
-                "deploy",
-            ],
-            "migration",
-            timeout=self._pre_switch(MIGRATION_TIMEOUT_SECONDS, "migration"),
-            classify=True,
+            [DOCKER, "container", "rm", name],
+            "migration-cleanup",
+            check=False,
+            timeout=COMMAND_TIMEOUT_SECONDS,
         )
         self.migration = "PASS"
 
@@ -1174,6 +1428,8 @@ class ProductionOperations:
 PRUNE_FLAG = "--prune-obsolete-images"
 APPLY_FLAG = "--apply"
 RECORD_FLAG = "--record-previous-release"
+RECONCILE_FLAG = "--reconcile"
+CLEAR_FLAG = "--clear"
 
 
 def failure_lines(target_sha: str, error: DeploymentError, operations: ProductionOperations) -> list[str]:
@@ -1190,6 +1446,9 @@ def failure_lines(target_sha: str, error: DeploymentError, operations: Productio
     if error.detail is not None:
         lines.append(f"failure-detail={error.detail}")
     lines.extend(disk_lines(operations.disk_check))
+    if error.unknown_operation is not None:
+        lines.append("operation-outcome=UNKNOWN")
+        lines.append(f"unreconciled-operation={error.unknown_operation}")
     lines.extend(
         [
             f"release-switch={'ATTEMPTED' if error.switch_attempted else 'NOT_ATTEMPTED'}",
@@ -1253,6 +1512,7 @@ def prune_main(apply: bool) -> int:
             print("image-cleanup=FAIL stage=concurrent-deployment", file=sys.stderr)
             return 1
         try:
+            operations.require_reconciled()
             current = operations.read_current_release()
             previous = operations.read_previous_release()
             operations.verify_running_release(current)
@@ -1283,6 +1543,7 @@ def record_main(sha: str, digest: str) -> int:
             print("retention-record=FAIL stage=concurrent-deployment", file=sys.stderr)
             return 1
         try:
+            operations.require_reconciled()
             current = operations.record_operator_previous_release(previous)
         except DeploymentError as error:
             print(f"retention-record=FAIL stage={error.stage}", file=sys.stderr)
@@ -1292,6 +1553,61 @@ def record_main(sha: str, digest: str) -> int:
     print(f"retained-previous-digest={previous.digest}")
     print("retention-record=PASS")
     return 0
+
+
+def reconcile_main(clear: bool) -> int:
+    """Operator-only: inspect an unreconciled backup or migration; clear only if terminal.
+
+    Clearing never changes the database. For a migration, review the
+    _prisma_migrations table and application health before clearing.
+    """
+    operations = ProductionOperations()
+    LOCK_FILE.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+    with LOCK_FILE.open("a+b") as lock_file:
+        if not _acquire_lock(lock_file):
+            print("reconcile=FAIL stage=concurrent-deployment", file=sys.stderr)
+            return 1
+        marker = operations.read_marker()
+        if marker is None:
+            print("unreconciled-operation=NONE")
+            return 0
+        operation = marker.get("operation")
+        reference = marker.get("reference", "")
+        print(f"unreconciled-operation={operation if operation in ('backup', 'migration') else 'INVALID'}")
+        terminal = False
+        try:
+            if operation == "backup":
+                state = operations._backup_unit_state("reconcile")
+                queued = operations._backup_job_queued("reconcile")
+                terminal = not queued and state.get("ActiveState") in ("inactive", "failed")
+                print(f"backup-active-state={state.get('ActiveState', 'UNKNOWN')}")
+                print(f"backup-result={state.get('Result', 'UNKNOWN')}")
+            elif operation == "migration" and re.fullmatch(r"personalhub-migration-[0-9a-f]{12}-[0-9]+", reference):
+                container = operations._migration_container(reference, "reconcile")
+                container_state = container.get("State") if container else None
+                status = container_state.get("Status") if isinstance(container_state, dict) else "absent"
+                exit_code = container_state.get("ExitCode") if isinstance(container_state, dict) else None
+                terminal = status in ("exited", "absent")
+                print(f"migration-container={reference}")
+                print(f"migration-status={status}")
+                print(f"migration-exit-code={exit_code if isinstance(exit_code, int) else 'UNKNOWN'}")
+                print("database-review=REQUIRED before clearing (check _prisma_migrations)")
+        except DeploymentError as error:
+            print(f"reconcile=FAIL stage={error.stage}", file=sys.stderr)
+            return 1
+        print(f"operation-terminal={'YES' if terminal else 'NO'}")
+        if not clear:
+            return 0 if terminal else 1
+        if not terminal:
+            print("reconcile=REFUSED operation is not terminal", file=sys.stderr)
+            return 1
+        try:
+            operations._clear_marker(operation or "reconcile")
+        except DeploymentError as error:
+            print(f"reconcile=FAIL stage={error.stage}", file=sys.stderr)
+            return 1
+        print("reconcile=CLEARED")
+        return 0
 
 
 def main() -> int:
@@ -1304,6 +1620,8 @@ def main() -> int:
         return prune_main(apply=APPLY_FLAG in arguments)
     if len(arguments) == 3 and arguments[0] == RECORD_FLAG:
         return record_main(arguments[1], arguments[2])
+    if arguments in ([RECONCILE_FLAG], [RECONCILE_FLAG, CLEAR_FLAG]):
+        return reconcile_main(clear=CLEAR_FLAG in arguments)
     if len(arguments) != 1:
         print("deployment-result=FAIL stage=argument-validation application-rollback=NOT_REQUIRED", file=sys.stderr)
         return 1
@@ -1315,6 +1633,7 @@ def main() -> int:
         return 1
 
     operations = ProductionOperations()
+    operations.target_sha = target_sha
     LOCK_FILE.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
     with LOCK_FILE.open("a+b") as lock_file:
         if not _acquire_lock(lock_file):

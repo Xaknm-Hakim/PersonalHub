@@ -106,20 +106,45 @@ Before this change, a pull failure was reported as `app-health=FAIL stage=candid
 
 Every command the helper runs has a timeout, and the whole run is bounded:
 
-| Budget                      | Value                                                                       |
-| --------------------------- | --------------------------------------------------------------------------- |
-| Helper run                  | 2,700 s                                                                     |
-| Image pull                  | up to 900 s                                                                 |
-| Pre-migration backup        | up to 960 s; the backup unit's own `TimeoutStartSec` is 15 minutes          |
-| Migration                   | up to 600 s                                                                 |
-| App recreate / health wait  | 180 s / 180 s each, for the switch and again for a rollback                 |
-| Switch-and-rollback reserve | 940 s, kept back before every pre-switch command                            |
-| Image cleanup command       | 60 s each, only from time left in the helper budget                         |
-| SSM delivery (workflow)     | 300 s                                                                       |
-| SSM execution (Terraform)   | 3,600 s                                                                     |
-| GitHub polling              | 3,300 s (delivery + helper budget + 300 s), credentials 3,600 s, job 70 min |
+| Budget                      | Value                                                                                                  |
+| --------------------------- | ------------------------------------------------------------------------------------------------------ |
+| Helper run                  | 2,900 s                                                                                                |
+| Image pull                  | up to 600 s                                                                                            |
+| Pre-migration backup        | 690 s allowance: unit `TimeoutStartSec=10min` + `TimeoutStopSec=30s` + 60 s to observe the final state |
+| Migration                   | 540 s allowance: 480 s container wait + 60 s to observe the final state                                |
+| App recreate / health wait  | 180 s / 180 s each, for the switch and again for a rollback                                            |
+| Switch-and-rollback reserve | 930 s, kept back before every pre-switch step                                                          |
+| Image cleanup command       | 60 s each, only from time left in the helper budget                                                    |
+| SSM delivery (workflow)     | 120 s                                                                                                  |
+| SSM execution (Terraform)   | 3,600 s                                                                                                |
+| GitHub polling              | 3,200 s (delivery + helper budget + 180 s), credentials 3,600 s, job 70 min                            |
 
-A pre-switch command that would eat into the switch-and-rollback reserve is not started (`failure-detail=budget`), and the switch itself is refused without the reserve (`failed-stage=switch-budget`). The workflow treats SSM `Cancelling` as still running, prints the SSM command ID at submission, and writes it to the job summary.
+The backup and the migration are started only when the time left covers their whole allowance, the migration allowance (for the backup) and the switch-and-rollback reserve. Otherwise they are not started at all (`failure-detail=budget`); their waits are never shortened to fit. A backup needs 690 + 540 + 930 = 2,160 s left, which a run that starts promptly has. Other pre-switch commands that would eat into the reserve are also refused, and the switch itself is refused without the reserve (`failed-stage=switch-budget`). The workflow treats SSM `Cancelling` as still running, prints the SSM command ID at submission, and writes it to the job summary.
+
+### Backup and migration lifecycle
+
+Before it starts the backup or the migration, the helper writes `/var/lib/personalhub-deploy/unreconciled-operation` (operation, target SHA, reference, start time). It clears that marker only after it has observed a terminal state:
+
+- **Backup.** The helper first reads the unit's effective `TimeoutStartUSec`, `TimeoutStopUSec` and `NeedDaemonReload` with `systemctl show` and refuses to start (`failed-stage=backup-unit-config`, `failure-detail=unit-config`) unless they are exactly `10min`, `30s` and `no`. It refuses if a backup is already running or queued (`failed-stage=backup-concurrent`). It then starts the unit with `systemctl start --no-block` and polls the unit's `ActiveState`, `Result` and `InvocationID` and the systemd job queue. The result of the `systemctl` client itself is never taken as the outcome. Terminal means a new invocation that is `inactive` or `failed` with no queued job.
+- **Migration.** `prisma migrate deploy` runs in a detached, named container labelled `com.personalhub.role=migration` (never `--rm`). The helper waits for it with `docker container wait` and then inspects its state. Terminal means `exited` with an integer exit code; the container is then removed. The helper never stops or kills a migration container.
+
+If the allowance runs out before a terminal state is seen, or a client call times out while the unit or container is still active, the run fails with `operation-outcome=UNKNOWN` and `unreconciled-operation=backup|migration`, and the marker stays. Nothing after it runs: no migration after an unknown backup, no switch after an unknown migration, and the database is never restored or changed automatically.
+
+While the marker exists, or while any container labelled `com.personalhub.role=migration` is running, every new deployment, `--prune-obsolete-images` and `--record-previous-release` is refused with `failed-stage=unreconciled-operation`. That check runs under the deployment lock, so releasing the lock cannot let a second run overlap an operation that is still going.
+
+To reconcile, on the host:
+
+```text
+sudo /usr/local/sbin/personalhub-deploy --reconcile
+```
+
+It prints the recorded operation and its current state (`operation-terminal=YES|NO`). For a backup it shows the unit's `ActiveState` and `Result`. For a migration it shows the container's state and exit code and prints `database-review=REQUIRED`: before clearing, check `_prisma_migrations` (read-only) to confirm which migrations were applied, and decide by hand whether anything needs to be done. Once the operation is terminal and reviewed:
+
+```text
+sudo /usr/local/sbin/personalhub-deploy --reconcile --clear
+```
+
+`--clear` removes the marker only when the operation is terminal; while it is still running it exits non-zero and keeps the marker. After clearing a migration, remove its exited container with `docker container rm <reference>` if it is still present.
 
 ### Unknown deployment outcome
 
@@ -127,10 +152,10 @@ If the workflow's polling budget runs out, or SSM reports an unexpected status, 
 
 1. find the command by the SSM command ID in the job summary and wait until it is `Success`, `Failed`, `Cancelled`, or `TimedOut`;
 2. compare `/etc/personalhub/release.env` and the running app's image with the intended SHA (`sudo /usr/local/sbin/personalhub-compose ps`, `docker container inspect personalhub-app-1`);
-3. check public health;
+3. check public health, and run `personalhub-deploy --reconcile` to see whether a backup or migration is still unreconciled;
 4. only then redeploy or roll back.
 
-A concurrent retry is refused by the helper lock (`failed-stage=concurrent-deployment`), but it would still be noise during an incident.
+A concurrent retry is refused by the helper lock (`failed-stage=concurrent-deployment`), and a retry after an unknown backup or migration is refused until it is reconciled (`failed-stage=unreconciled-operation`).
 
 ### Retention and cleanup
 
@@ -144,7 +169,7 @@ After a successful, healthy release, the helper writes the previous release to `
 
 ### Installing or updating the helper
 
-Install only the helper with its dedicated tag; there is no need to converge the whole host:
+Install only the helper and the backup unit with their dedicated tag; there is no need to converge the whole host:
 
 ```text
 cd infra/ansible
@@ -152,7 +177,7 @@ ansible-playbook playbooks/configure-host.yml --tags personalhub_deploy_helper -
 ansible-playbook playbooks/configure-host.yml --tags personalhub_deploy_helper
 ```
 
-The template task validates the rendered helper with the target's `/usr/bin/python3` (`compile`, no bytecode written) before it replaces the installed copy. The `personalhub_deploy_helper` tag is the only tag in the role, and no task is tagged `always`. The backup unit's `TimeoutStartSec` change to 15 minutes is not covered by the tag; it takes effect at the next full convergence, which reloads systemd.
+The tag covers exactly five tasks: the helper template, `personalhub-postgres-backup.service`, `systemctl daemon-reload` when that unit changed, and reading and asserting the unit's effective `TimeoutStartUSec=10min`, `TimeoutStopUSec=30s` and `NeedDaemonReload=no`. The helper template is validated with the target's `/usr/bin/python3` (`compile`, no bytecode written) before it replaces the installed copy. No other role, timer, script or container is touched, the timer is not restarted, and no task is tagged `always`. Install the helper and unit together: the new helper refuses to back up while the unit still has the old timeouts.
 
 ### Initialising previous-release metadata
 

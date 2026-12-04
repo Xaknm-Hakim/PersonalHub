@@ -41,8 +41,11 @@
 
 # Narrow install: ansible-playbook playbooks/configure-host.yml \
 #   --tags personalhub_deploy_helper
-# runs only this task (plus fact gathering). The rendered helper is
-# syntax-checked with the target's own Python before it replaces the old one.
+# runs only the tasks tagged personalhub_deploy_helper (plus fact gathering):
+# this helper, the backup service unit, a systemd daemon-reload when that unit
+# changed, and a check of the unit's effective timeouts. It does not touch the
+# backup timer, backup script, Compose files, or containers. The rendered
+# helper is syntax-checked with the target's own Python before replacing it.
 - name: Install the transactional production deployment helper
   ansible.builtin.template:
     src: personalhub-deploy.py.j2
@@ -79,6 +82,8 @@
     group: root
     mode: "0644"
   register: personalhub_runtime_backup_service_unit
+  tags:
+    - personalhub_deploy_helper
 
 - name: Install the production PostgreSQL backup timer
   ansible.builtin.template:
@@ -92,9 +97,40 @@
 - name: Reload systemd for PostgreSQL backup unit changes
   ansible.builtin.systemd_service:
     daemon_reload: true
+  # The timer task is skipped under --tags personalhub_deploy_helper.
   when: >-
-    personalhub_runtime_backup_service_unit.changed or
-    personalhub_runtime_backup_timer_unit.changed
+    (personalhub_runtime_backup_service_unit is defined and
+    personalhub_runtime_backup_service_unit is changed) or
+    (personalhub_runtime_backup_timer_unit is defined and
+    personalhub_runtime_backup_timer_unit is changed)
+  tags:
+    - personalhub_deploy_helper
+
+# The deployment helper refuses to start a backup unless these effective
+# values match its own constants (BACKUP_UNIT_*_TIMEOUT_SECONDS).
+- name: Read the effective PostgreSQL backup unit timeouts
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/systemctl
+      - show
+      - personalhub-postgres-backup.service
+      - --property=TimeoutStartUSec
+      - --property=TimeoutStopUSec
+      - --property=NeedDaemonReload
+  register: personalhub_runtime_backup_unit_timeouts
+  changed_when: false
+  tags:
+    - personalhub_deploy_helper
+
+- name: Verify the effective PostgreSQL backup unit timeouts
+  ansible.builtin.assert:
+    that:
+      - "'TimeoutStartUSec=10min' in personalhub_runtime_backup_unit_timeouts.stdout_lines"
+      - "'TimeoutStopUSec=30s' in personalhub_runtime_backup_unit_timeouts.stdout_lines"
+      - "'NeedDaemonReload=no' in personalhub_runtime_backup_unit_timeouts.stdout_lines"
+    quiet: true
+  tags:
+    - personalhub_deploy_helper
 
 - name: Enable and start the production PostgreSQL backup timer
   ansible.builtin.systemd_service:
