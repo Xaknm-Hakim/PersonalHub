@@ -33,6 +33,8 @@ class FakeOperations:
         fail_pull: str | None = None,
         fail_record: bool = False,
         fail_cleanup: bool = False,
+        fail_previous_local: bool = False,
+        fail_switch_budget: bool = False,
     ):
         self.module = module
         self.fail_health = fail_health
@@ -41,6 +43,8 @@ class FakeOperations:
         self.fail_pull = fail_pull
         self.fail_record = fail_record
         self.fail_cleanup = fail_cleanup
+        self.fail_previous_local = fail_previous_local
+        self.fail_switch_budget = fail_switch_budget
         self.events: list[str] = []
         self.previous = module.Release(
             sha="a" * 40,
@@ -54,6 +58,11 @@ class FakeOperations:
     def preflight(self):
         self.events.append("preflight")
         return self.previous
+
+    def verify_previous_image(self, previous):
+        self.events.append(f"previous-local:{previous.sha}")
+        if self.fail_previous_local:
+            raise self.module.DeploymentError("previous-image-local")
 
     def verify_candidate(self, sha):
         self.events.append(f"verify:{sha}")
@@ -77,6 +86,11 @@ class FakeOperations:
         self.events.append("migrate")
         if self.fail_migration:
             raise self.module.DeploymentError("migration")
+
+    def ensure_switch_budget(self):
+        self.events.append("switch-budget")
+        if self.fail_switch_budget:
+            raise self.module.DeploymentError("switch-budget", detail="budget")
 
     def write_release(self, release):
         self.events.append(f"write:{release.sha}")
@@ -141,7 +155,7 @@ class DeploymentHelperTests(unittest.TestCase):
         self.assertEqual(caught.exception.rollback, "NOT_REQUIRED")
         self.assertEqual(
             operations.events,
-            ["preflight", "verify:" + "b" * 40, "disk", "pull", "backup", "migrate"],
+            ["preflight", "previous-local:" + "a" * 40, "verify:" + "b" * 40, "disk", "pull", "backup", "migrate"],
         )
 
     def test_failed_post_switch_health_restores_previous_release_and_app(self):
@@ -154,11 +168,13 @@ class DeploymentHelperTests(unittest.TestCase):
             operations.events,
             [
                 "preflight",
+                "previous-local:" + "a" * 40,
                 "verify:" + "b" * 40,
                 "disk",
                 "pull",
                 "backup",
                 "migrate",
+                "switch-budget",
                 "write:" + "b" * 40,
                 "recreate",
                 "health",
@@ -189,7 +205,8 @@ class DeploymentHelperTests(unittest.TestCase):
             def __init__(self):
                 self.calls = []
 
-            def run(self, argv, stage, **kwargs):
+            def run(self, argv, stage, *, timeout, **kwargs):
+                kwargs["timeout"] = timeout
                 self.calls.append((argv, stage, kwargs))
 
         operations = self.deploy.ProductionOperations()
@@ -205,10 +222,12 @@ class DeploymentHelperTests(unittest.TestCase):
                         "--detach",
                         "--no-deps",
                         "--force-recreate",
+                        "--pull",
+                        "never",
                         "app",
                     ],
                     "app-recreate",
-                    {},
+                    {"timeout": self.deploy.RECREATE_TIMEOUT_SECONDS},
                 )
             ],
         )

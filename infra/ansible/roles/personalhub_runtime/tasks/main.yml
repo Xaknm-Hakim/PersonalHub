@@ -39,6 +39,10 @@
     group: root
     mode: "0750"
 
+# Narrow install: ansible-playbook playbooks/configure-host.yml \
+#   --tags personalhub_deploy_helper
+# runs only this task (plus fact gathering). The rendered helper is
+# syntax-checked with the target's own Python before it replaces the old one.
 - name: Install the transactional production deployment helper
   ansible.builtin.template:
     src: personalhub-deploy.py.j2
@@ -46,6 +50,10 @@
     owner: root
     group: root
     mode: "0750"
+    # yamllint disable-line rule:line-length
+    validate: /usr/bin/python3 -I -c "import sys; compile(open(sys.argv[1], encoding='utf-8').read(), sys.argv[1], 'exec')" %s
+  tags:
+    - personalhub_deploy_helper
 
 - name: Create the protected PostgreSQL backup workspace
   ansible.builtin.file:

@@ -121,15 +121,18 @@ The host helper serializes deployments with a non-blocking lock and then:
 
 1. validates the exact SHA and fixed ECR repository;
 2. verifies the current app, PostgreSQL, cloudflared, internal health, and public health;
-3. resolves the candidate index digest and ARM64 manifest;
-4. checks free space on the Docker image filesystems against the candidate's size and fails with `failed-stage=disk-capacity` before pulling if it is insufficient;
-5. pulls by immutable digest with a bounded timeout, checks source/revision labels, and requires a post-pull reserve for the backup and migration;
-6. requires a new successful `personalhub-postgres-backup.service` run and records its S3 object;
-7. runs only `prisma migrate deploy` in the candidate image;
-8. atomically writes the exact candidate reference to `/etc/personalhub/release.env`;
-9. force-recreates only the app service;
-10. verifies bounded internal/public health and confirms PostgreSQL and cloudflared container identities did not change;
-11. after success only, records the previous release in `/etc/personalhub/previous-release.env` and removes obsolete PersonalHub application images (best effort; see `docs/PRODUCTION.md`).
+3. proves the exact previous release image is usable locally, so rollback needs no registry;
+4. resolves the candidate index digest and ARM64 manifest;
+5. checks free bytes and inodes on the actual image-store and backup filesystems and fails with `failed-stage=disk-capacity` before pulling if they are insufficient;
+6. pulls by immutable digest with a bounded timeout, checks source/revision labels, and re-checks capacity for the backup and migration;
+7. requires a new successful `personalhub-postgres-backup.service` run and records its S3 object;
+8. runs only `prisma migrate deploy` in the candidate image (`--pull never`);
+9. refuses to switch without time for the switch plus a full rollback, then atomically writes the exact candidate reference to `/etc/personalhub/release.env`;
+10. force-recreates only the app service with `--pull never`;
+11. verifies bounded internal/public health and confirms PostgreSQL and cloudflared container identities did not change;
+12. after success only, records the previous release in `/etc/personalhub/previous-release.env` and removes obsolete PersonalHub application images (best effort, fail closed; see `docs/PRODUCTION.md`).
+
+The helper's 2,700-second run budget, SSM's 300-second delivery and 3,600-second execution timeouts, the workflow's 3,300-second polling budget, the one-hour deploy credentials, and the 70-minute job timeout are aligned and pinned by tests. A polling timeout is reported as `deployment-outcome=UNKNOWN` with the SSM command ID and must be reconciled before any retry.
 
 If post-switch application health fails, the helper atomically restores the prior immutable release, recreates only the app, and reports whether application rollback recovered health. It never automatically restores PostgreSQL. A migration may not be backward compatible with the previous application; if rollback health fails, the database remains untouched, the pre-deployment S3 backup remains the recovery anchor, and an operator must perform a separately reviewed recovery.
 

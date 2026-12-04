@@ -1,17 +1,25 @@
-"""Regression tests for disk preflight, sanitized errors, and image retention.
+"""Regression tests for the production deployment hardening (PR #6).
 
-The October 2026 automatic release failed while pulling the candidate image
-because the production root volume was out of space, and the failure was
-reported as ``app-health=FAIL``. These tests pin the hardened behaviour.
+Background: the October 2026 automatic release failed while pulling the
+candidate image because the production root volume was out of space, and the
+failure was reported as ``app-health=FAIL``. An independent review then asked
+for fail-closed retention, offline rollback, filesystem-accurate disk checks,
+aligned time budgets, and safer installation. Each class below pins one of
+those findings.
 """
 
 from __future__ import annotations
 
+import ast
 import json
+import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
+import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -21,12 +29,18 @@ import yaml
 sys.path.insert(0, str(Path(__file__).parent))
 from test_personalhub_deploy import FakeOperations, TEMPLATE, load_deploy_module  # noqa: E402
 
-GROUP_VARS = Path(__file__).parents[1] / "group_vars/personalhub_hosts.yml"
-DEPLOY_WORKFLOW = Path(__file__).parents[3] / ".github/workflows/deploy-production.yml"
+ANSIBLE_ROOT = Path(__file__).parents[1]
+REPO_ROOT = Path(__file__).parents[3]
+GROUP_VARS = ANSIBLE_ROOT / "group_vars/personalhub_hosts.yml"
+RUNTIME_TASKS = ANSIBLE_ROOT / "roles/personalhub_runtime/tasks/main.yml"
+BACKUP_UNIT = ANSIBLE_ROOT / "roles/personalhub_runtime/templates/personalhub-postgres-backup.service.j2"
+DEPLOY_WORKFLOW = REPO_ROOT / ".github/workflows/deploy-production.yml"
+SSM_DOCUMENT_TF = REPO_ROOT / "infra/terraform/production/github_deploy.tf"
 GIB = 1024 * 1024 * 1024
+MIB = 1024 * 1024
 
-# A stderr sample that mixes a real failure cause with material that must never
-# be echoed (account-specific registry host, bearer-like token, request id).
+# A stderr sample mixing a real failure cause with material that must never be
+# echoed (account-specific registry host, bearer-like token, request id).
 SENSITIVE_STDERR = (
     b"failed to register layer: write /var/lib/docker/overlay2/abc/diff/app/node_modules/x: "
     b"no space left on device; registry=210855481769.dkr.ecr.ap-southeast-1.amazonaws.com "
@@ -34,23 +48,30 @@ SENSITIVE_STDERR = (
 )
 
 
-def completed(argv, returncode=0, stdout=b"", stderr=b""):
-    return subprocess.CompletedProcess(argv, returncode, stdout, stderr)
+def completed(argv=None, returncode=0, stdout=b"", stderr=b""):
+    return subprocess.CompletedProcess(argv or [], returncode, stdout, stderr)
 
 
 class ScriptedRunner:
-    """Fake CommandRunner that answers by argv prefix and records every call."""
+    """Fake CommandRunner answering by argv prefix.
+
+    ``timeout`` is a required keyword, exactly like the real runner, so any
+    helper code path that forgets to bound a command fails these tests.
+    """
 
     def __init__(self, module, responses):
         self.module = module
         self.responses = responses
         self.calls = []
 
-    def run(self, argv, stage, *, input_bytes=None, check=True, timeout=None, classify=False):
+    def run(self, argv, stage, *, timeout, input_bytes=None, check=True, classify=False):
+        assert isinstance(timeout, (int, float)) and timeout > 0, (argv, timeout)
         self.calls.append(argv)
         for prefix, response in self.responses:
             if argv[: len(prefix)] == prefix:
                 result = response(argv) if callable(response) else response
+                if isinstance(result, Exception):
+                    raise result
                 if check and result.returncode != 0:
                     detail = self.module.classify_failure(result.stderr) if classify else None
                     raise self.module.DeploymentError(stage, detail=detail)
@@ -67,68 +88,704 @@ class HardeningTestCase(unittest.TestCase):
     def release(self, char: str, digit: str):
         return self.deploy.Release(char * 40, "sha256:" + digit * 64)
 
-    def image(self, image_id_digit: str, sha_char: str, digest_digit: str, **extra):
+    def local_image(self, release, image_digit: str, **overrides):
+        """An inspected local image that verify_local_image accepts for release."""
         image = {
-            "Id": "sha256:" + image_id_digit * 64,
-            "RepoTags": [f"{self.repository}:{sha_char * 40}"],
-            "RepoDigests": [f"{self.repository}@sha256:{digest_digit * 64}"],
+            "Id": "sha256:" + image_digit * 64,
+            "RepoTags": [f"{self.repository}:{release.sha}"],
+            "RepoDigests": [f"{self.repository}@{release.digest}"],
             "Created": "2026-10-01T00:00:00Z",
             "Size": 400_000_000,
+            "Os": "linux",
+            "Architecture": "arm64",
+            "Config": {
+                "Labels": {
+                    "org.opencontainers.image.revision": release.sha,
+                    "org.opencontainers.image.source": self.deploy.EXPECTED_SOURCE,
+                }
+            },
         }
-        image.update(extra)
+        image.update(overrides)
         return image
 
+    def app_container(self, release, image_id: str, **overrides):
+        container = {
+            "Id": "c" * 64,
+            "Image": image_id,
+            "Config": {"Image": release.reference},
+            "State": {"Status": "running", "Health": {"Status": "healthy"}},
+        }
+        container.update(overrides)
+        return container
 
-class TemplateRenderingTests(HardeningTestCase):
-    def test_template_renders_with_production_vars_and_compiles(self):
-        variables = yaml.safe_load(GROUP_VARS.read_text(encoding="utf-8"))
-        rendered = Environment(undefined=StrictUndefined).from_string(
-            TEMPLATE.read_text(encoding="utf-8")
-        ).render(**variables)
-        compile(rendered, "personalhub-deploy", "exec")
-        self.assertNotIn("{{", rendered)
-        self.assertIn('PREVIOUS_RELEASE_ENV = Path("/etc/personalhub/previous-release.env")', rendered)
+
+# ---------------------------------------------------------------------------
+# Retention safety
+# ---------------------------------------------------------------------------
 
 
-class DiskCapacityPreflightTests(HardeningTestCase):
-    def test_disk_failure_stops_before_pull_backup_and_switch(self):
-        operations = FakeOperations(self.deploy, fail_disk=True)
+class FakeDocker:
+    """Answers the Docker commands cleanup and verification use."""
+
+    def __init__(self, test, images, *, containers=None, running=None, rm_fails=()):
+        self.test = test
+        self.images = images
+        self.containers = containers or {}
+        self.running = running
+        self.rm_fails = set(rm_fails)
+        self.by_reference = {}
+        for image in images:
+            self.by_reference[image["Id"]] = image
+            for tag in image.get("RepoTags") or []:
+                for digest in image.get("RepoDigests") or []:
+                    self.by_reference[f"{tag}@{digest.partition('@')[2]}"] = image
+
+    def responses(self):
+        deploy = self.test.deploy
+
+        def inspect_image(argv):
+            found = [self.by_reference.get(ref) for ref in argv[3:]]
+            if any(item is None for item in found):
+                return completed(argv, 1, stderr=b"Error: No such image")
+            return completed(argv, stdout=json.dumps(found).encode())
+
+        def list_images(argv):
+            return completed(argv, stdout="\n".join(image["Id"] for image in self.images).encode())
+
+        def list_containers(argv):
+            return completed(argv, stdout="\n".join(self.containers).encode())
+
+        def inspect_container(argv):
+            if argv[3:] == ["personalhub-app-1"]:
+                if self.running is None:
+                    return completed(argv, 1, stderr=b"No such container")
+                return completed(argv, stdout=json.dumps([self.running]).encode())
+            return completed(argv, stdout=json.dumps([{"Image": self.containers[c]} for c in argv[3:]]).encode())
+
+        def remove(argv):
+            return completed(argv, 1 if argv[-1] in self.rm_fails else 0)
+
+        return [
+            ([deploy.DOCKER, "image", "inspect"], inspect_image),
+            ([deploy.DOCKER, "image", "ls"], list_images),
+            ([deploy.DOCKER, "container", "ls"], list_containers),
+            ([deploy.DOCKER, "container", "inspect"], inspect_container),
+            ([deploy.DOCKER, "image", "rm"], remove),
+        ]
+
+
+class RetentionSafetyTests(HardeningTestCase):
+    def setUp(self):
+        self.current = self.release("c", "a")
+        self.previous = self.release("b", "b")
+        self.older = self.release("a", "c")
+        self.oldest = self.release("9", "d")
+        self.images = [
+            self.local_image(self.current, "1"),
+            self.local_image(self.previous, "2"),
+            self.local_image(self.older, "3"),
+            self.local_image(self.oldest, "4"),
+        ]
+
+    def operations(self, images=None, **kwargs):
+        operations = self.deploy.ProductionOperations()
+        fake = FakeDocker(self, images if images is not None else self.images, **kwargs)
+        operations.runner = ScriptedRunner(self.deploy, fake.responses())
+        return operations
+
+    def removals(self, operations):
+        return [call for call in operations.runner.calls if call[1:3] == ["image", "rm"]]
+
+    def test_removes_only_older_releases_with_no_prune_and_without_force(self):
+        operations = self.operations()
+        report = operations.cleanup_obsolete_images(self.current, self.previous)
+        self.assertEqual((report.status, report.removed, report.retained), ("PASS", 2, 2))
+        self.assertEqual(report.reclaimed_bytes, 800_000_000)
+        self.assertEqual(
+            self.removals(operations),
+            [
+                [self.deploy.DOCKER, "image", "rm", "--no-prune", self.images[2]["Id"]],
+                [self.deploy.DOCKER, "image", "rm", "--no-prune", self.images[3]["Id"]],
+            ],
+        )
+        for call in operations.runner.calls:
+            for forbidden in ("--force", "-f", "prune", "volume", "system", "builder", "network"):
+                self.assertNotIn(forbidden, call)
+            self.assertNotIn("postgres", " ".join(call))
+
+    def assert_fails_closed(self, operations, current, previous):
+        report = operations.cleanup_obsolete_images(current, previous)
+        self.assertEqual(report.status, "SKIPPED_UNVERIFIED")
+        self.assertEqual(self.removals(operations), [])
+
+    def test_missing_previous_metadata_fails_closed(self):
+        self.assert_fails_closed(self.operations(), self.current, None)
+
+    def test_previous_equal_to_current_fails_closed(self):
+        self.assert_fails_closed(self.operations(), self.current, self.current)
+
+    def test_previous_image_missing_locally_fails_closed(self):
+        images = [image for image in self.images if image["Id"] != self.images[1]["Id"]]
+        self.assert_fails_closed(self.operations(images), self.current, self.previous)
+
+    def test_current_image_with_wrong_digest_fails_closed(self):
+        images = list(self.images)
+        images[0] = self.local_image(self.current, "1", RepoDigests=[f"{self.repository}@sha256:{'f' * 64}"])
+        fake = FakeDocker(self, images)
+        fake.by_reference[self.current.reference] = images[0]
+        operations = self.deploy.ProductionOperations()
+        operations.runner = ScriptedRunner(self.deploy, fake.responses())
+        self.assert_fails_closed(operations, self.current, self.previous)
+
+    def test_previous_image_with_wrong_revision_label_fails_closed(self):
+        images = list(self.images)
+        images[1] = self.local_image(
+            self.previous,
+            "2",
+            Config={"Labels": {"org.opencontainers.image.revision": "e" * 40,
+                               "org.opencontainers.image.source": self.deploy.EXPECTED_SOURCE}},
+        )
+        self.assert_fails_closed(self.operations(images), self.current, self.previous)
+
+    def test_ambiguous_same_image_for_current_and_previous_fails_closed(self):
+        images = list(self.images)
+        images[1] = dict(self.local_image(self.previous, "1"))
+        fake = FakeDocker(self, images)
+        fake.by_reference[self.current.reference] = self.local_image(self.current, "1")
+        operations = self.deploy.ProductionOperations()
+        operations.runner = ScriptedRunner(self.deploy, fake.responses())
+        self.assert_fails_closed(operations, self.current, self.previous)
+
+    def test_images_without_digests_or_foreign_references_are_never_selected(self):
+        no_digest = self.local_image(self.older, "5", RepoDigests=[])
+        foreign = self.local_image(self.older, "6", RepoTags=[f"{self.repository}:{'a' * 40}", "postgres:16-alpine"])
+        foreign_digest = self.local_image(self.older, "7", RepoDigests=["docker.io/library/postgres@sha256:" + "7" * 64])
+        manual = self.local_image(self.older, "8", RepoTags=[f"{self.repository}:latest"])
+        untagged = self.local_image(self.older, "9", RepoTags=[])
+        removable, skipped = self.deploy.select_obsolete_images(
+            [no_digest, foreign, foreign_digest, manual, untagged, {"Id": "bad"}], set(), set()
+        )
+        self.assertEqual(removable, [])
+        self.assertEqual(skipped, 6)
+
+    def test_images_used_by_any_container_are_kept(self):
+        operations = self.operations(containers={"e" * 64: self.images[2]["Id"]})
+        report = operations.cleanup_obsolete_images(self.current, self.previous)
+        self.assertEqual(report.removed, 1)
+        self.assertNotIn(self.images[2]["Id"], [call[-1] for call in self.removals(operations)])
+
+    def test_refused_removal_is_partial(self):
+        operations = self.operations(rm_fails={self.images[2]["Id"]})
+        report = operations.cleanup_obsolete_images(self.current, self.previous)
+        self.assertEqual((report.status, report.removed, report.skipped), ("PARTIAL", 1, 1))
+
+    def test_dry_run_reports_without_removing(self):
+        operations = self.operations()
+        report = operations.cleanup_obsolete_images(self.current, self.previous, apply=False)
+        self.assertEqual((report.status, report.removed), ("DRY_RUN", 2))
+        self.assertEqual(self.removals(operations), [])
+
+    def test_never_guesses_previous_from_creation_time(self):
+        self.assertFalse(hasattr(self.deploy.ProductionOperations, "newest_other_release"))
+        self.assertFalse(hasattr(self.deploy, "release_from_image"))
+        self.assertNotIn("Created", TEMPLATE.read_text(encoding="utf-8"))
+
+    def test_cleanup_failure_never_fails_a_healthy_release(self):
+        operations = FakeOperations(self.deploy, fail_cleanup=True)
+        result = self.deploy.deploy_transaction("b" * 40, operations)
+        self.assertEqual(result.image_cleanup, "FAIL")
+        self.assertNotIn("write:" + "a" * 40, operations.events)
+
+    def test_record_failure_skips_cleanup(self):
+        operations = FakeOperations(self.deploy, fail_record=True)
+        result = self.deploy.deploy_transaction("b" * 40, operations)
+        self.assertEqual(result.image_cleanup, "SKIPPED_RECORD_FAILED")
+        self.assertFalse(any(event.startswith("cleanup:") for event in operations.events))
+
+    def test_failed_deployment_never_records_or_cleans(self):
+        for kwargs in (
+            {"fail_health": True},
+            {"fail_migration": True},
+            {"fail_pull": "network"},
+            {"fail_disk": True},
+            {"fail_previous_local": True},
+            {"fail_switch_budget": True},
+        ):
+            with self.subTest(kwargs=kwargs):
+                operations = FakeOperations(self.deploy, **kwargs)
+                with self.assertRaises(self.deploy.DeploymentError):
+                    self.deploy.deploy_transaction("b" * 40, operations)
+                self.assertFalse(any(event.startswith(("record:", "cleanup:")) for event in operations.events))
+
+
+class OperatorModeTests(HardeningTestCase):
+    """prune and record modes against temporary config files."""
+
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        root = Path(self.directory.name)
+        self.release_env = root / "release.env"
+        self.previous_env = root / "previous-release.env"
+        runtime_env = root / "runtime.env"
+        compose_file = root / "compose.yml"
+        runtime_env.write_text("X=1\n")
+        compose_file.write_text("services: {}\n")
+        self.current = self.release("c", "a")
+        self.previous = self.release("b", "b")
+        self.release_env.write_text(f"PERSONALHUB_IMAGE={self.current.reference}\n")
+        self.patches = [
+            mock.patch.object(self.deploy, "RELEASE_ENV", self.release_env),
+            mock.patch.object(self.deploy, "PREVIOUS_RELEASE_ENV", self.previous_env),
+            mock.patch.object(self.deploy, "RUNTIME_ENV", runtime_env),
+            mock.patch.object(self.deploy, "COMPOSE_FILE", compose_file),
+            mock.patch.object(self.deploy, "LOCK_FILE", root / "deploy.lock"),
+        ]
+        for patch in self.patches:
+            patch.start()
+        self.images = [
+            self.local_image(self.current, "1"),
+            self.local_image(self.previous, "2"),
+            self.local_image(self.release("a", "c"), "3"),
+        ]
+        self.fake = FakeDocker(self, self.images, running=self.app_container(self.current, self.images[0]["Id"]))
+        self.runner = ScriptedRunner(self.deploy, self.fake.responses())
+        runner = self.runner
+
+        class Operations(self.deploy.ProductionOperations):
+            def __init__(inner):
+                super().__init__()
+                inner.runner = runner
+
+        self.operations_patch = mock.patch.object(self.deploy, "ProductionOperations", Operations)
+        self.operations_patch.start()
+
+    def tearDown(self):
+        self.operations_patch.stop()
+        for patch in self.patches:
+            patch.stop()
+        self.directory.cleanup()
+
+    def removals(self):
+        return [call for call in self.runner.calls if call[1:3] == ["image", "rm"]]
+
+    def quiet(self, function, *args):
+        with mock.patch("sys.stdout"), mock.patch("sys.stderr"):
+            return function(*args)
+
+    def test_prune_requires_recorded_previous_release(self):
+        self.assertEqual(self.quiet(self.deploy.prune_main, True), 1)
+        self.assertEqual(self.removals(), [])
+
+    def test_prune_rejects_invalid_or_ambiguous_previous_metadata(self):
+        for content in (
+            "",
+            "PERSONALHUB_PREVIOUS_IMAGE=latest\n",
+            f"PERSONALHUB_PREVIOUS_IMAGE={self.previous.reference}\nPERSONALHUB_PREVIOUS_IMAGE={self.previous.reference}\n",
+            f"PERSONALHUB_IMAGE={self.previous.reference}\n",
+            f"PERSONALHUB_PREVIOUS_IMAGE=other.invalid/repo:{'b' * 40}@{self.previous.digest}\n",
+        ):
+            with self.subTest(content=content):
+                self.previous_env.write_text(content)
+                self.assertEqual(self.quiet(self.deploy.prune_main, True), 1)
+                self.assertEqual(self.removals(), [])
+
+    def test_prune_with_verified_metadata_removes_only_obsolete_images(self):
+        self.previous_env.write_text(f"PERSONALHUB_PREVIOUS_IMAGE={self.previous.reference}\n")
+        self.assertEqual(self.quiet(self.deploy.prune_main, True), 0)
+        self.assertEqual(self.removals(), [[self.deploy.DOCKER, "image", "rm", "--no-prune", self.images[2]["Id"]]])
+
+    def test_prune_requires_the_running_app_to_be_the_current_release(self):
+        self.previous_env.write_text(f"PERSONALHUB_PREVIOUS_IMAGE={self.previous.reference}\n")
+        self.fake.running = self.app_container(self.previous, self.images[1]["Id"])
+        self.assertEqual(self.quiet(self.deploy.prune_main, True), 1)
+        self.assertEqual(self.removals(), [])
+
+    def test_prune_respects_the_deployment_lock(self):
+        self.previous_env.write_text(f"PERSONALHUB_PREVIOUS_IMAGE={self.previous.reference}\n")
+        import fcntl
+
+        with self.deploy.LOCK_FILE.open("a+b") as held:
+            fcntl.flock(held.fileno(), fcntl.LOCK_EX)
+            # flock locks are per open file description, so a second open blocks.
+            self.assertEqual(self.quiet(self.deploy.prune_main, True), 1)
+        self.assertEqual(self.removals(), [])
+
+    def test_record_writes_only_an_operator_verified_previous_release(self):
+        self.assertEqual(self.quiet(self.deploy.record_main, self.previous.sha, self.previous.digest), 0)
+        self.assertEqual(
+            self.previous_env.read_text(),
+            f"PERSONALHUB_PREVIOUS_IMAGE={self.previous.reference}\n",
+        )
+
+    def test_record_rejects_current_unverified_or_malformed_input(self):
+        cases = (
+            (self.current.sha, self.current.digest),
+            (self.previous.sha, "sha256:" + "f" * 64),
+            ("b" * 39, self.previous.digest),
+            (self.previous.sha, "sha256:short"),
+        )
+        for sha, digest in cases:
+            with self.subTest(sha=sha, digest=digest):
+                self.assertEqual(self.quiet(self.deploy.record_main, sha, digest), 1)
+                self.assertFalse(self.previous_env.exists())
+
+
+# ---------------------------------------------------------------------------
+# Offline rollback
+# ---------------------------------------------------------------------------
+
+
+class OfflineRollbackTests(HardeningTestCase):
+    def setUp(self):
+        self.previous = self.release("a", "1")
+        self.previous_image = self.local_image(self.previous, "5")
+
+    def test_previous_image_is_verified_before_anything_irreversible(self):
+        operations = FakeOperations(self.deploy, fail_previous_local=True)
         with self.assertRaises(self.deploy.DeploymentError) as caught:
             self.deploy.deploy_transaction("b" * 40, operations)
-        self.assertEqual(caught.exception.stage, "disk-capacity")
-        self.assertEqual(caught.exception.detail, "no-space")
+        self.assertEqual(caught.exception.stage, "previous-image-local")
         self.assertFalse(caught.exception.switch_attempted)
-        self.assertEqual(operations.events, ["preflight", "verify:" + "b" * 40, "disk"])
+        self.assertEqual(operations.events, ["preflight", "previous-local:" + "a" * 40])
 
-    def test_required_free_space_scales_with_compressed_layers_and_has_a_floor(self):
-        self.assertEqual(self.deploy.required_free_bytes(1), 2 * GIB)
-        self.assertEqual(self.deploy.required_free_bytes(500_000_000), 500_000_000 * 3 + GIB)
+    def run_previous_check(self, image, container):
+        fake = FakeDocker(self, [image], running=container)
+        operations = self.deploy.ProductionOperations()
+        operations.runner = ScriptedRunner(self.deploy, fake.responses())
+        operations.verify_previous_image(self.previous)
+        return operations
+
+    def test_previous_check_accepts_the_exact_running_local_image(self):
+        operations = self.run_previous_check(
+            self.previous_image, self.app_container(self.previous, self.previous_image["Id"])
+        )
+        for call in operations.runner.calls:
+            self.assertNotIn(call[0], (self.deploy.AWS, self.deploy.ECR_LOGIN))
+            self.assertNotEqual(call[1:2], ["pull"])
+
+    def test_previous_check_rejects_mismatches(self):
+        cases = {
+            "running container uses another image ID": (
+                self.previous_image,
+                self.app_container(self.previous, "sha256:" + "9" * 64),
+            ),
+            "local image lacks the release digest": (
+                self.local_image(self.previous, "5", RepoDigests=[]),
+                self.app_container(self.previous, self.previous_image["Id"]),
+            ),
+            "local image is not arm64": (
+                self.local_image(self.previous, "5", Architecture="amd64"),
+                self.app_container(self.previous, self.previous_image["Id"]),
+            ),
+        }
+        for name, (image, container) in cases.items():
+            with self.subTest(name):
+                fake = FakeDocker(self, [image], running=container)
+                fake.by_reference[self.previous.reference] = image
+                operations = self.deploy.ProductionOperations()
+                operations.runner = ScriptedRunner(self.deploy, fake.responses())
+                with self.assertRaises(self.deploy.DeploymentError) as caught:
+                    operations.verify_previous_image(self.previous)
+                self.assertEqual(caught.exception.stage, "previous-image-local")
+
+    def test_rollback_recreates_previous_release_with_registry_unreachable(self):
+        deploy = self.deploy
+        registry_down = completed(returncode=1, stderr=b"dial tcp: lookup registry: no such host")
+        healthy = {"State": {"Status": "running", "Health": {"Status": "healthy"}}}
+
+        def inspect(argv):
+            service = argv[-1].removeprefix("personalhub-").removesuffix("-1")
+            container = dict(healthy, Id=("d" if service == "app" else service[0]) * 64)
+            if service == "app":
+                container["Config"] = {"Image": self.previous.reference}
+                container["Id"] = "e" * 64
+            if service == "postgres":
+                container["Id"] = "0" * 64
+            if service == "cloudflared":
+                container["Id"] = "1" * 64
+            return completed(argv, stdout=json.dumps([container]).encode())
+
+        runner = ScriptedRunner(
+            deploy,
+            [
+                ([deploy.AWS], registry_down),
+                ([deploy.ECR_LOGIN], registry_down),
+                ([deploy.DOCKER, "pull"], registry_down),
+                ([deploy.COMPOSE, "up"], completed()),
+                ([deploy.DOCKER, "container", "inspect"], inspect),
+                ([deploy.DOCKER, "exec"], completed()),
+                ([deploy.CURL], completed()),
+            ],
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            release_env = Path(directory) / "release.env"
+            with mock.patch.object(deploy, "RELEASE_ENV", release_env):
+                operations = deploy.ProductionOperations()
+                operations.runner = runner
+                operations.persistent_container_ids = {"postgres": "0" * 64, "cloudflared": "1" * 64}
+                operations.write_release(self.previous)
+                operations.recreate_app()
+                operations.verify_rollback_health()
+                self.assertEqual(release_env.read_text(), f"PERSONALHUB_IMAGE={self.previous.reference}\n")
+        recreate = [call for call in runner.calls if call[0] == deploy.COMPOSE]
+        self.assertEqual(recreate, [[deploy.COMPOSE, "up", "--detach", "--no-deps", "--force-recreate", "--pull", "never", "app"]])
+        for call in runner.calls:
+            self.assertNotIn(call[0], (deploy.AWS, deploy.ECR_LOGIN))
+            self.assertNotEqual(call[:2], [deploy.DOCKER, "pull"])
+
+    def test_migration_never_pulls(self):
+        runner = ScriptedRunner(self.deploy, [([self.deploy.DOCKER, "run"], completed())])
+        operations = self.deploy.ProductionOperations()
+        operations.runner = runner
+        operations.migrate(self.release("b", "2"))
+        argv = runner.calls[0]
+        self.assertEqual(argv[argv.index("--pull") + 1], "never")
+
+
+# ---------------------------------------------------------------------------
+# Disk preflight
+# ---------------------------------------------------------------------------
+
+
+class StoragePathTests(HardeningTestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        root = Path(self.directory.name)
+        self.docker_root = root / "docker"
+        self.containerd_root = root / "containerd"
+        self.backup_root = root / "backup"
+        for path in (self.docker_root, self.containerd_root, self.backup_root):
+            path.mkdir()
+        self.backup_patch = mock.patch.object(self.deploy, "BACKUP_WORK_ROOT", str(self.backup_root))
+        self.backup_patch.start()
+
+    def tearDown(self):
+        self.backup_patch.stop()
+        self.directory.cleanup()
+
+    def operations(self, docker_root, containerd_config, driver_status=None):
+        info = {"DockerRootDir": docker_root, "DriverStatus": driver_status or [["Backing Filesystem", "extfs"]]}
+        runner = ScriptedRunner(
+            self.deploy,
+            [
+                ([self.deploy.DOCKER, "info"], completed(stdout=json.dumps(info).encode())),
+                ([self.deploy.CONTAINERD, "config", "dump"], completed(stdout=containerd_config.encode())),
+            ],
+        )
+        operations = self.deploy.ProductionOperations()
+        operations.runner = runner
+        return operations
+
+    def config(self, root):
+        return f'version = 2\nroot = "{root}"\nstate = "/run/containerd"\n\n[plugins]\n  [plugins.x]\n    root = "/elsewhere"\n'
+
+    def test_resolves_actual_storage_directories(self):
+        link = Path(self.directory.name) / "docker-link"
+        link.symlink_to(self.docker_root)
+        operations = self.operations(str(link), self.config(self.containerd_root))
+        paths, snapshotter = operations._storage_paths()
+        self.assertEqual(paths["docker-root"], self.docker_root.resolve())
+        self.assertEqual(paths["containerd-root"], self.containerd_root.resolve())
+        self.assertEqual(paths["backup-work"], self.backup_root.resolve())
+        self.assertFalse(snapshotter)
+
+    def test_detects_containerd_image_store(self):
+        operations = self.operations(
+            str(self.docker_root),
+            self.config(self.containerd_root),
+            [["driver-type", "io.containerd.snapshotter.v1"]],
+        )
+        self.assertTrue(operations._storage_paths()[1])
+
+    def test_rejects_invalid_or_unresolved_paths(self):
+        cases = {
+            "relative docker root": ("var/lib/docker", self.config(self.containerd_root)),
+            "missing docker root": (str(self.docker_root / "missing"), self.config(self.containerd_root)),
+            "dot-dot docker root": (str(self.docker_root / ".." / "docker"), self.config(self.containerd_root)),
+            "docker root is a file": (__file__, self.config(self.containerd_root)),
+            "no containerd root": (str(self.docker_root), "version = 2\n"),
+            "two containerd roots": (str(self.docker_root), 'root = "/a"\nroot = "/b"\n'),
+            "missing containerd root": (str(self.docker_root), self.config(self.containerd_root / "missing")),
+        }
+        for name, (docker_root, config) in cases.items():
+            with self.subTest(name):
+                with self.assertRaises(self.deploy.DeploymentError) as caught:
+                    self.operations(docker_root, config)._storage_paths()
+                self.assertEqual(caught.exception.stage, "disk-storage-paths")
+
+    def test_rejects_missing_backup_workspace(self):
+        with mock.patch.object(self.deploy, "BACKUP_WORK_ROOT", str(self.backup_root / "missing")):
+            with self.assertRaises(self.deploy.DeploymentError):
+                self.operations(str(self.docker_root), self.config(self.containerd_root))._storage_paths()
+
+    def test_containerd_root_is_read_from_top_level_only(self):
+        self.assertEqual(self.deploy.parse_containerd_root(self.config("/var/lib/containerd")), "/var/lib/containerd")
+        self.assertIsNone(self.deploy.parse_containerd_root('[plugins]\nroot = "/x"\n'))
+
+
+class BackupMetadataTests(HardeningTestCase):
+    def entry(self, invocation, message):
+        return json.dumps({"_SYSTEMD_INVOCATION_ID": invocation, "MESSAGE": message})
+
+    def run_lines(self, invocation, size, result="backup-result=PASS", obj=True):
+        lines = [self.entry(invocation, "backup-timestamp=20261201T193000000000Z")]
+        if obj:
+            lines.append(self.entry(
+                invocation,
+                "backup-object=s3://personalhub-production-210855481769-pg-backups/postgresql/scheduled/"
+                "personalhub-20261201T193000000000Z.dump",
+            ))
+        if size is not None:
+            lines.append(self.entry(invocation, f"backup-size-bytes={size}"))
+        lines.append(self.entry(invocation, result))
+        return lines
+
+    def parse(self, lines):
+        rendered = load_rendered_module()
+        return rendered.parse_backup_size("\n".join(lines))
+
+    def test_uses_the_most_recent_verified_run(self):
+        lines = self.run_lines("1" * 32, 1000) + self.run_lines("2" * 32, 2000) + self.run_lines(
+            "3" * 32, 3000, result="backup-result=FAIL stage=upload"
+        )
+        self.assertEqual(self.parse(lines), 2000)
+
+    def test_rejects_unverifiable_runs(self):
+        cases = {
+            "no runs": [],
+            "missing size": self.run_lines("1" * 32, None),
+            "zero size": self.run_lines("1" * 32, 0),
+            "missing object": self.run_lines("1" * 32, 10, obj=False),
+            "two sizes": self.run_lines("1" * 32, 10) + [self.entry("1" * 32, "backup-size-bytes=20")],
+            "bad invocation id": self.run_lines("nothex", 10),
+            "garbage": ["not json", "[]"],
+        }
+        for name, lines in cases.items():
+            with self.subTest(name):
+                self.assertIsNone(self.parse(lines))
+
+    def test_backup_requirement(self):
+        self.assertEqual(self.deploy.required_backup_bytes(1), 512 * MIB)
+        self.assertEqual(self.deploy.required_backup_bytes(1 * GIB), 2 * GIB + 256 * MIB)
         with self.assertRaises(self.deploy.DeploymentError):
-            self.deploy.required_free_bytes(0)
+            self.deploy.required_backup_bytes(0)
+
+    def test_missing_backup_metadata_fails_closed(self):
+        runner = ScriptedRunner(self.deploy, [([self.deploy.JOURNALCTL], completed(stdout=b""))])
+        operations = self.deploy.ProductionOperations()
+        operations.runner = runner
+        with self.assertRaises(self.deploy.DeploymentError) as caught:
+            operations._last_backup_bytes()
+        self.assertEqual(caught.exception.stage, "backup-capacity-metadata")
+
+
+def load_rendered_module():
+    """Render the template with production vars and import it (backup URI uses vars)."""
+    variables = yaml.safe_load(GROUP_VARS.read_text(encoding="utf-8"))
+    rendered = Environment(undefined=StrictUndefined).from_string(
+        TEMPLATE.read_text(encoding="utf-8")
+    ).render(**variables)
+    namespace: dict[str, object] = {"__name__": "personalhub_deploy_rendered"}
+    exec(compile(rendered, "personalhub-deploy", "exec"), namespace)
+
+    class Module:
+        pass
+
+    module = Module()
+    module.__dict__.update(namespace)
+    return module
+
+
+class DiskCapacityTests(HardeningTestCase):
+    def check(self, *, devices, stats, snapshotter=False, image_bytes=2 * GIB, backup_size=100 * MIB):
+        operations = self.deploy.ProductionOperations()
+        paths = {role: Path("/" + role) for role in ("docker-root", "containerd-root", "backup-work")}
+        with mock.patch.object(operations, "_storage_paths", return_value=(paths, snapshotter)), \
+                mock.patch.object(operations, "_last_backup_bytes", return_value=backup_size), \
+                mock.patch.object(
+                    operations,
+                    "_filesystem_usage",
+                    side_effect=lambda path, stage: (devices[path.name], *stats[devices[path.name]]),
+                ):
+            try:
+                operations._check_filesystems("disk-capacity", image_bytes, 200_000)
+            except self.deploy.DeploymentError as error:
+                return operations, error
+        return operations, None
+
+    def test_requirements_on_one_filesystem_are_added(self):
+        same = {"docker-root": 1, "containerd-root": 1, "backup-work": 1}
+        required = 2 * GIB + 256 * MIB + 512 * MIB
+        operations, error = self.check(devices=same, stats={1: (required - 1, None)})
+        self.assertEqual(error.stage, "disk-capacity")
+        self.assertEqual(error.detail, "no-space")
+        self.assertEqual(operations.disk_check.required_bytes, required)
+        self.assertEqual(operations.disk_check.roles, "backup-work:containerd-root:docker-root")
+        _, error = self.check(devices=same, stats={1: (required, None)})
+        self.assertIsNone(error)
+
+    def test_backup_filesystem_is_checked_separately(self):
+        devices = {"docker-root": 1, "containerd-root": 1, "backup-work": 2}
+        operations, error = self.check(devices=devices, stats={1: (100 * GIB, None), 2: (100 * MIB, None)})
+        self.assertEqual(error.detail, "no-space")
+        self.assertEqual(operations.disk_check.roles, "backup-work")
+        self.assertEqual(operations.disk_check.required_bytes, 512 * MIB)
+
+    def test_inode_exhaustion_is_rejected(self):
+        same = {"docker-root": 1, "containerd-root": 1, "backup-work": 1}
+        operations, error = self.check(devices=same, stats={1: (100 * GIB, 1_000)})
+        self.assertEqual(error.detail, "no-inodes")
+        self.assertEqual(operations.disk_check.required_inodes, 200_000 + 5_000 + 1_000)
+
+    def test_image_requirement_goes_to_the_active_store(self):
+        devices = {"docker-root": 1, "containerd-root": 2, "backup-work": 3}
+        stats = {1: (300 * MIB, None), 2: (100 * GIB, None), 3: (100 * GIB, None)}
+        _, error = self.check(devices=devices, stats=stats, snapshotter=True)
+        self.assertIsNone(error)
+        _, error = self.check(devices=devices, stats=stats, snapshotter=False)
+        self.assertEqual(error.detail, "no-space")
 
     def test_observed_production_free_space_is_rejected(self):
-        operations = self.deploy.ProductionOperations()
-        candidate = self.release("b", "2")
-        with mock.patch.object(operations, "_candidate_compressed_bytes", return_value=250_000_000), \
-                mock.patch.object(operations, "_free_bytes", return_value=int(1.2 * 1000**3)):
-            with self.assertRaises(self.deploy.DeploymentError) as caught:
-                operations.ensure_disk_capacity(candidate)
-        self.assertEqual(caught.exception.stage, "disk-capacity")
-        self.assertEqual(operations.disk_capacity.free_bytes, int(1.2 * 1000**3))
-        self.assertEqual(operations.disk_capacity.required_bytes, 2 * GIB)
+        same = {"docker-root": 1, "containerd-root": 1, "backup-work": 1}
+        _, error = self.check(devices=same, stats={1: (int(1.2 * 1000**3), None)})
+        self.assertEqual(error.detail, "no-space")
 
-    def test_sufficient_free_space_passes(self):
-        operations = self.deploy.ProductionOperations()
-        with mock.patch.object(operations, "_candidate_compressed_bytes", return_value=250_000_000), \
-                mock.patch.object(operations, "_free_bytes", return_value=10 * GIB):
-            operations.ensure_disk_capacity(self.release("b", "2"))
-        self.assertEqual(operations.disk_capacity.required_bytes, 2 * GIB)
+    def test_post_cleanup_free_space_is_accepted(self):
+        same = {"docker-root": 1, "containerd-root": 1, "backup-work": 1}
+        _, error = self.check(devices=same, stats={1: (int(15.97 * 1000**3), 1_000_000)})
+        self.assertIsNone(error)
+
+    def test_usage_uses_unprivileged_counts_and_no_inode_limit_means_none(self):
+        class Stats:
+            f_bavail, f_frsize, f_favail = 10, 4096, 7
+
+            def __init__(self, files):
+                self.f_files = files
+
+        with mock.patch.object(self.deploy.os, "statvfs", return_value=Stats(100)):
+            device, free, inodes = self.deploy.ProductionOperations._filesystem_usage(Path("/"), "s")
+        self.assertEqual((free, inodes), (40960, 7))
+        with mock.patch.object(self.deploy.os, "statvfs", return_value=Stats(0)):
+            self.assertIsNone(self.deploy.ProductionOperations._filesystem_usage(Path("/"), "s")[2])
+
+    def test_disk_failure_stops_before_pull(self):
+        operations = FakeOperations(self.deploy, fail_disk=True)
+        with self.assertRaises(self.deploy.DeploymentError):
+            self.deploy.deploy_transaction("b" * 40, operations)
+        self.assertEqual(operations.events[-1], "disk")
+
+    def test_image_estimate(self):
+        self.assertEqual(self.deploy.required_image_bytes(1), 2 * GIB)
+        self.assertEqual(self.deploy.required_image_bytes(500_000_000), 500_000_000 * 3 + GIB)
+        with self.assertRaises(self.deploy.DeploymentError):
+            self.deploy.required_image_bytes(0)
 
     def test_candidate_size_is_summed_from_arm64_manifest_layers(self):
         arm_digest = "sha256:" + "3" * 64
         index = {
             "images": [
                 {
+                    "imageId": {"imageDigest": "sha256:" + "2" * 64},
                     "imageManifest": json.dumps(
                         {
                             "manifests": [
@@ -136,7 +793,7 @@ class DiskCapacityPreflightTests(HardeningTestCase):
                                 {"digest": arm_digest, "platform": {"os": "linux", "architecture": "arm64"}},
                             ]
                         }
-                    )
+                    ),
                 }
             ]
         }
@@ -151,29 +808,245 @@ class DiskCapacityPreflightTests(HardeningTestCase):
         operations.runner = ScriptedRunner(self.deploy, [([self.deploy.AWS], answer)])
         self.assertEqual(operations._candidate_compressed_bytes(self.release("b", "2")), 350)
 
-    def test_free_space_uses_the_smallest_image_storage_filesystem(self):
-        operations = self.deploy.ProductionOperations()
-        operations.runner = ScriptedRunner(
-            self.deploy,
-            [([self.deploy.DOCKER, "info"], completed([], stdout=b'{"DockerRootDir": "/tmp"}'))],
+
+# ---------------------------------------------------------------------------
+# Deployment timeouts
+# ---------------------------------------------------------------------------
+
+
+def workflow_env() -> dict[str, object]:
+    return yaml.safe_load(DEPLOY_WORKFLOW.read_text(encoding="utf-8"))["env"]
+
+
+def workflow_step(step_id: str) -> str:
+    workflow = yaml.safe_load(DEPLOY_WORKFLOW.read_text(encoding="utf-8"))
+    for step in workflow["jobs"]["deploy"]["steps"]:
+        if step.get("id") == step_id:
+            return step["run"]
+    raise AssertionError(step_id)
+
+
+class TimeBudgetTests(HardeningTestCase):
+    def test_every_helper_command_is_bounded(self):
+        tree = ast.parse(TEMPLATE.read_text(encoding="utf-8"))
+        calls = [
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "run"
+            and isinstance(node.func.value, ast.Attribute)
+            and node.func.value.attr == "runner"
+        ]
+        self.assertGreater(len(calls), 15)
+        for call in calls:
+            with self.subTest(line=call.lineno):
+                self.assertIn("timeout", [keyword.arg for keyword in call.keywords])
+        signature = ast.unparse(
+            next(node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name == "run").args
         )
-        sizes = {"/var/lib/docker": 5 * GIB, "/var/lib/containerd": 3 * GIB, "/tmp": 9 * GIB}
+        self.assertNotIn("timeout: float | None", signature)
 
-        class Stats:
-            def __init__(self, free):
-                self.f_bavail = free
-                self.f_frsize = 1
+    def test_helper_budget_fits_ssm_and_github_budgets(self):
+        deploy = self.deploy
+        env = workflow_env()
+        delivery = int(env["SSM_DELIVERY_TIMEOUT_SECONDS"])
+        wait = int(env["SSM_WAIT_BUDGET_SECONDS"])
+        ssm_execution = int(re.search(r'timeoutSeconds\s*=\s*"(\d+)"', SSM_DOCUMENT_TF.read_text()).group(1))
+        workflow = yaml.safe_load(DEPLOY_WORKFLOW.read_text(encoding="utf-8"))
+        job_minutes = workflow["jobs"]["deploy"]["timeout-minutes"]
+        credential_step = next(
+            step for step in workflow["jobs"]["deploy"]["steps"]
+            if "configure-aws-credentials" in step.get("uses", "")
+        )
+        credentials = int(credential_step["with"]["role-duration-seconds"])
 
-        with mock.patch.object(self.deploy.Path, "is_dir", return_value=True), \
-                mock.patch.object(self.deploy.os, "statvfs", side_effect=lambda path: Stats(sizes[str(path)])):
-            self.assertEqual(operations._free_bytes("disk-capacity"), 3 * GIB)
+        # The helper finishes well inside the SSM execution timeout.
+        self.assertLessEqual(deploy.HELPER_BUDGET_SECONDS + deploy.HEALTH_ITERATION_MAX_SECONDS, ssm_execution - 300)
+        # GitHub waits for delivery + the whole helper budget + a margin.
+        self.assertGreaterEqual(wait, delivery + deploy.HELPER_BUDGET_SECONDS + 300)
+        # The job and the AWS credentials outlive the wait, with time for verification before it.
+        self.assertGreaterEqual(job_minutes * 60, wait + 600)
+        self.assertGreaterEqual(credentials, wait + 240)
+
+    def test_backup_client_waits_longer_than_the_unit_timeout(self):
+        unit = BACKUP_UNIT.read_text(encoding="utf-8")
+        minutes = int(re.search(r"^TimeoutStartSec=(\d+)min$", unit, re.M).group(1))
+        self.assertGreater(self.deploy.BACKUP_TIMEOUT_SECONDS, minutes * 60)
+        self.assertLessEqual(self.deploy.BACKUP_TIMEOUT_SECONDS, minutes * 60 + 120)
+
+    def test_rollback_reserve_covers_switch_and_rollback(self):
+        deploy = self.deploy
+        phase = deploy.RECREATE_TIMEOUT_SECONDS + deploy.HEALTH_TIMEOUT_SECONDS + deploy.HEALTH_ITERATION_MAX_SECONDS
+        self.assertGreaterEqual(deploy.SWITCH_ROLLBACK_RESERVE_SECONDS, 2 * phase)
+
+    def test_pre_switch_commands_keep_the_rollback_reserve(self):
+        operations = self.deploy.ProductionOperations()
+        operations.budget.deadline = time.monotonic() + self.deploy.SWITCH_ROLLBACK_RESERVE_SECONDS + 10
+        with self.assertRaises(self.deploy.DeploymentError) as caught:
+            operations.migrate(self.release("b", "2"))
+        self.assertEqual((caught.exception.stage, caught.exception.detail), ("migration", "budget"))
+        self.assertEqual(operations.migration, "NOT_RUN")
+
+        operations.budget.deadline = time.monotonic() + self.deploy.SWITCH_ROLLBACK_RESERVE_SECONDS + 200
+        self.assertLessEqual(operations._pre_switch(600, "migration"), 200)
+
+    def test_switch_is_refused_without_reserve(self):
+        operations = self.deploy.ProductionOperations()
+        operations.budget.deadline = time.monotonic() + self.deploy.SWITCH_ROLLBACK_RESERVE_SECONDS - 1
+        with self.assertRaises(self.deploy.DeploymentError) as caught:
+            operations.ensure_switch_budget()
+        self.assertEqual(caught.exception.detail, "budget")
+        fake = FakeOperations(self.deploy, fail_switch_budget=True)
+        with self.assertRaises(self.deploy.DeploymentError) as caught:
+            self.deploy.deploy_transaction("b" * 40, fake)
+        self.assertFalse(caught.exception.switch_attempted)
+        self.assertNotIn("write:" + "b" * 40, fake.events)
+
+    def test_cleanup_stops_when_budget_is_exhausted(self):
+        current, previous = self.release("c", "a"), self.release("b", "b")
+        images = [
+            self.local_image(current, "1"),
+            self.local_image(previous, "2"),
+            self.local_image(self.release("a", "c"), "3"),
+        ]
+        operations = self.deploy.ProductionOperations()
+        operations.runner = ScriptedRunner(self.deploy, FakeDocker(self, images).responses())
+        operations.budget.deadline = time.monotonic() + 5
+        report = operations.cleanup_obsolete_images(current, previous)
+        self.assertEqual(report.status, "SKIPPED_BUDGET")
+
+
+class SsmPollingTests(HardeningTestCase):
+    """Executes the workflow's polling step against a fake aws CLI."""
+
+    def run_poll(self, statuses, budget=2):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name)
+        bin_dir = root / "bin"
+        bin_dir.mkdir()
+        (root / "statuses").write_text("\n".join(statuses) + "\n")
+        (bin_dir / "aws").write_text(
+            "#!/bin/bash\n"
+            'state="$FAKE_ROOT/statuses"\n'
+            'if [[ " $* " == *" --query Status "* ]]; then\n'
+            '  status=$(head -n 1 "$state")\n'
+            '  if [ "$(wc -l < "$state")" -gt 1 ]; then sed -i 1d "$state"; fi\n'
+            '  printf "%s\\n" "$status"\n'
+            'elif [[ " $* " == *" StandardOutputContent "* ]]; then\n'
+            '  printf "deployment-result=PASS\\nfinal-deployed-sha=%s\\n" "$DEPLOY_SHA"\n'
+            "else\n"
+            '  printf "deployment-result=FAIL stage=x\\n"\n'
+            "fi\n"
+        )
+        (bin_dir / "sleep").write_text("#!/bin/bash\nexit 0\n")
+        for tool in ("aws", "sleep"):
+            os.chmod(bin_dir / tool, 0o755)
+        script = workflow_step("deployment").replace("/tmp/personalhub-deploy", str(root / "pd"))
+        env = dict(
+            os.environ,
+            PATH=f"{bin_dir}:{os.environ['PATH']}",
+            FAKE_ROOT=str(root),
+            COMMAND_ID="0" * 8 + "-0000-0000-0000-" + "0" * 12,
+            DEPLOY_SHA="b" * 40,
+            AWS_REGION="x",
+            INSTANCE_ID="i-0",
+            SSM_WAIT_BUDGET_SECONDS=str(budget),
+            GITHUB_STEP_SUMMARY=str(root / "summary"),
+        )
+        result = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, timeout=60)
+        summary = (root / "summary").read_text() if (root / "summary").exists() else ""
+        return result, summary
+
+    def test_cancelling_is_not_terminal(self):
+        result, _ = self.run_poll(["InProgress", "Cancelling", "Cancelling", "Success"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("deployment-status=Success", result.stdout)
+
+    def test_polling_timeout_is_an_unknown_outcome(self):
+        result, summary = self.run_poll(["Cancelling"], budget=1)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("deployment-outcome=UNKNOWN", result.stderr)
+        self.assertIn("outcome UNKNOWN", summary)
+        self.assertIn("Do not retry", summary)
+        self.assertIn("0" * 8 + "-0000", summary)
+
+    def test_terminal_failure_is_reported_as_failed_not_unknown(self):
+        result, summary = self.run_poll(["Failed"])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("UNKNOWN", result.stderr)
+        self.assertIn("Production deployment failed", summary)
+
+    def test_command_id_is_reported_at_submission(self):
+        script = workflow_step("command")
+        submit = script.index("aws ssm send-command")
+        self.assertIn("ssm-command-id=", script[submit:])
+        self.assertIn("SSM command ID", script[submit:])
+        self.assertIn('--timeout-seconds "$SSM_DELIVERY_TIMEOUT_SECONDS"', script)
+
+
+# ---------------------------------------------------------------------------
+# Installation safety
+# ---------------------------------------------------------------------------
+
+
+class InstallationSafetyTests(HardeningTestCase):
+    def tasks(self):
+        return yaml.safe_load(RUNTIME_TASKS.read_text(encoding="utf-8"))
+
+    def helper_task(self):
+        return next(task for task in self.tasks() if task.get("ansible.builtin.template", {}).get("dest") == "/usr/local/sbin/personalhub-deploy")
+
+    def rendered_template(self):
+        variables = yaml.safe_load(GROUP_VARS.read_text(encoding="utf-8"))
+        return Environment(undefined=StrictUndefined).from_string(TEMPLATE.read_text(encoding="utf-8")).render(**variables)
+
+    def test_template_renders_with_production_vars_and_compiles(self):
+        rendered = self.rendered_template()
+        compile(rendered, "personalhub-deploy", "exec")
+        self.assertNotIn("{{", rendered)
+        self.assertIn('BACKUP_WORK_ROOT = "/opt/personalhub/backups/scheduled-work"', rendered)
+
+    def test_helper_task_has_a_dedicated_tag(self):
+        self.assertEqual(self.helper_task()["tags"], ["personalhub_deploy_helper"])
+        tagged = []
+        for path in list((ANSIBLE_ROOT / "roles").glob("*/tasks/*.yml")) + list((ANSIBLE_ROOT / "playbooks").glob("*.yml")):
+            text = path.read_text(encoding="utf-8")
+            self.assertNotRegex(text, r"(?m)^\s*-\s*always\s*$", path)
+            self.assertNotIn("tags: always", text)
+            tagged.extend(f"{path.name}:{i}" for i, line in enumerate(text.splitlines()) if "personalhub_deploy_helper" in line and not line.lstrip().startswith("#"))
+        self.assertEqual(len(tagged), 1, tagged)
+
+    def validate(self, path):
+        argv = shlex.split(self.helper_task()["ansible.builtin.template"]["validate"].replace("%s", str(path)))
+        self.assertEqual(argv[0], "/usr/bin/python3")
+        argv[0] = sys.executable
+        return subprocess.run(argv, capture_output=True, timeout=30)
+
+    def test_validate_command_accepts_the_rendered_helper_and_rejects_broken_ones(self):
+        task = self.helper_task()["ansible.builtin.template"]
+        self.assertIn("%s", task["validate"])
+        with tempfile.TemporaryDirectory() as directory:
+            good = Path(directory) / "good"
+            good.write_text(self.rendered_template())
+            self.assertEqual(self.validate(good).returncode, 0)
+            bad = Path(directory) / "bad"
+            bad.write_text(self.rendered_template().replace("def main() -> int:", "def main( -> int:"))
+            self.assertNotEqual(self.validate(bad).returncode, 0)
+            self.assertEqual(sorted(os.listdir(directory)), ["bad", "good"])  # no bytecode written
+
+
+# ---------------------------------------------------------------------------
+# Sanitized errors and stage reporting (original PR #6 scope)
+# ---------------------------------------------------------------------------
 
 
 class SanitizedErrorTests(HardeningTestCase):
     def test_failure_categories(self):
         cases = {
             SENSITIVE_STDERR: "no-space",
-            b"Error response from daemon: Get https://x/v2/: net/http: TLS handshake timeout": "timeout",
+            b"net/http: TLS handshake timeout": "timeout",
             b"toomanyrequests: Rate exceeded": "rate-limited",
             b"no basic auth credentials": "registry-auth",
             b"Error response from daemon: manifest unknown": "not-found",
@@ -187,264 +1060,113 @@ class SanitizedErrorTests(HardeningTestCase):
                 self.assertEqual(self.deploy.classify_failure(output), expected)
 
     def test_error_detail_is_restricted_to_known_categories(self):
-        error = self.deploy.DeploymentError("candidate-pull", detail="Bearer SECRET")
-        self.assertIsNone(error.detail)
+        self.assertIsNone(self.deploy.DeploymentError("candidate-pull", detail="Bearer SECRET").detail)
 
     def test_real_command_failure_exposes_only_stage_and_category(self):
         runner = self.deploy.CommandRunner()
         script = "printf '%s' \"$1\" >&2; exit 1"
         with self.assertRaises(self.deploy.DeploymentError) as caught:
-            runner.run(["/bin/sh", "-c", script, "sh", SENSITIVE_STDERR.decode()], "candidate-pull", classify=True)
-        self.assertEqual(caught.exception.stage, "candidate-pull")
-        self.assertEqual(caught.exception.detail, "no-space")
+            runner.run(["/bin/sh", "-c", script, "sh", SENSITIVE_STDERR.decode()], "candidate-pull", timeout=10, classify=True)
+        self.assertEqual((caught.exception.stage, caught.exception.detail), ("candidate-pull", "no-space"))
         self.assertEqual(str(caught.exception), "candidate-pull")
 
-    def test_stalled_command_is_bounded_and_classified_as_timeout(self):
-        runner = self.deploy.CommandRunner()
+    def test_stalled_command_is_killed_and_classified_as_timeout(self):
         with self.assertRaises(self.deploy.DeploymentError) as caught:
-            runner.run(["/bin/sleep", "5"], "candidate-pull", timeout=0.2, classify=True)
+            self.deploy.CommandRunner().run(["/bin/sleep", "5"], "candidate-pull", timeout=0.2)
         self.assertEqual(caught.exception.detail, "timeout")
-
-    def test_pull_is_bounded_and_classified(self):
-        operations = self.deploy.ProductionOperations()
-        operations.runner = mock.Mock()
-        operations.runner.run.side_effect = [None, self.deploy.DeploymentError("candidate-pull", detail="no-space")]
-        with self.assertRaises(self.deploy.DeploymentError):
-            operations.pull_candidate(self.release("b", "2"))
-        pull_call = operations.runner.run.call_args_list[1]
-        self.assertEqual(pull_call.args[1], "candidate-pull")
-        self.assertEqual(pull_call.kwargs["timeout"], self.deploy.PULL_TIMEOUT_SECONDS)
-        self.assertTrue(pull_call.kwargs["classify"])
 
 
 class StageReportingTests(HardeningTestCase):
-    def failure_output(self, operations_kwargs):
-        operations = FakeOperations(self.deploy, **operations_kwargs)
-        production = self.deploy.ProductionOperations()
+    def failure_output(self, **kwargs):
+        operations = FakeOperations(self.deploy, **kwargs)
         with self.assertRaises(self.deploy.DeploymentError) as caught:
             self.deploy.deploy_transaction("b" * 40, operations)
-        return self.deploy.failure_lines("b" * 40, caught.exception, production)
+        return self.deploy.failure_lines("b" * 40, caught.exception, self.deploy.ProductionOperations())
 
     def test_pull_failure_is_not_reported_as_application_health_failure(self):
-        lines = self.failure_output({"fail_pull": "no-space"})
-        self.assertIn("failed-stage=candidate-pull", lines)
-        self.assertIn("failure-detail=no-space", lines)
-        self.assertIn("release-switch=NOT_ATTEMPTED", lines)
-        self.assertIn("app-health=NOT_SWITCHED", lines)
-        self.assertIn("backup-object=NOT_CREATED", lines)
-        self.assertIn("migration-result=NOT_RUN", lines)
-        self.assertNotIn("app-health=FAIL", " ".join(lines))
+        lines = self.failure_output(fail_pull="no-space")
+        for expected in (
+            "failed-stage=candidate-pull",
+            "failure-detail=no-space",
+            "release-switch=NOT_ATTEMPTED",
+            "app-health=NOT_SWITCHED",
+            "backup-object=NOT_CREATED",
+            "migration-result=NOT_RUN",
+        ):
+            self.assertIn(expected, lines)
 
     def test_post_switch_failure_reports_attempted_switch_and_rollback(self):
-        lines = self.failure_output({"fail_health": True})
-        self.assertIn("failed-stage=post-switch-health", lines)
-        self.assertIn("release-switch=ATTEMPTED", lines)
-        self.assertIn("app-health=FAIL", lines)
-        self.assertIn("application-rollback=PASS", lines)
+        lines = self.failure_output(fail_health=True)
+        for expected in ("failed-stage=post-switch-health", "release-switch=ATTEMPTED", "app-health=FAIL", "application-rollback=PASS"):
+            self.assertIn(expected, lines)
 
-    def test_disk_failure_reports_capacity_numbers(self):
-        production = self.deploy.ProductionOperations()
-        production.disk_capacity = self.deploy.DiskCapacity(1_200_000_000, 2 * GIB)
+    def sample_operations(self):
+        operations = self.deploy.ProductionOperations()
+        operations.disk_check = self.deploy.FilesystemCheck("backup-work:docker-root", 1_200_000_000, 3 * GIB, 900, 206_000)
+        operations.backup_object = (
+            "s3://personalhub-production-210855481769-pg-backups/postgresql/scheduled/personalhub-20261012T000000000000Z.dump"
+        )
+        return operations
+
+    def test_disk_failure_reports_filesystem_bytes_and_inodes(self):
         error = self.deploy.DeploymentError("disk-capacity", detail="no-space")
-        lines = self.deploy.failure_lines("b" * 40, error, production)
-        self.assertIn("disk-free-bytes=1200000000", lines)
-        self.assertIn(f"disk-required-bytes={2 * GIB}", lines)
+        lines = self.deploy.failure_lines("b" * 40, error, self.sample_operations())
+        for expected in (
+            "disk-constrained=backup-work:docker-root",
+            "disk-free-bytes=1200000000",
+            f"disk-required-bytes={3 * GIB}",
+            "disk-free-inodes=900",
+            "disk-required-inodes=206000",
+        ):
+            self.assertIn(expected, lines)
+
+    def allowlist(self, variable):
+        fragments = re.findall(variable + r"\+?='([^']*)'", DEPLOY_WORKFLOW.read_text(encoding="utf-8"))
+        return re.compile("".join(fragments))
 
     def test_every_failure_field_passes_the_workflow_allowlist(self):
-        workflow = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
-        fragments = re.findall(r"safe_failure_fields\+?='([^']*)'", workflow)
-        pattern = re.compile("".join(fragments))
-        production = self.deploy.ProductionOperations()
-        production.disk_capacity = self.deploy.DiskCapacity(1, 2)
-        production.backup_object = "s3://personalhub-production-210855481769-pg-backups/postgresql/scheduled/personalhub-20261012T000000000000Z.dump"
+        pattern = self.allowlist("safe_failure_fields")
+        operations = self.sample_operations()
         for switch_attempted in (False, True):
-            error = self.deploy.DeploymentError(
-                "candidate-pull", "PASS", "no-space", switch_attempted=switch_attempted
-            )
-            for line in self.deploy.failure_lines("b" * 40, error, production):
+            error = self.deploy.DeploymentError("candidate-pull", "PASS", "no-space", switch_attempted=switch_attempted)
+            for line in self.deploy.failure_lines("b" * 40, error, operations):
                 with self.subTest(line=line):
                     self.assertRegex(line, pattern)
         self.assertNotRegex("failure-detail=" + SENSITIVE_STDERR.decode(), pattern)
+        self.assertNotRegex("failure-detail=`x` $(id)", pattern)
 
-    def test_every_success_cleanup_field_is_in_the_workflow_allowlist(self):
-        workflow = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
-        fragments = re.findall(r"safe_success_fields\+?='([^']*)'", workflow)
-        pattern = re.compile("".join(fragments))
+    def test_every_success_field_passes_the_workflow_allowlist(self):
+        pattern = self.allowlist("safe_success_fields")
         report = self.deploy.CleanupReport("PASS", 1, 2, 0, 3)
-        for line in self.deploy.cleanup_lines(report, report.status) + ["retained-previous-sha=" + "a" * 40]:
+        lines = (
+            self.deploy.cleanup_lines(report, report.status)
+            + self.deploy.disk_lines(self.sample_operations().disk_check)
+            + ["retained-previous-sha=" + "a" * 40]
+        )
+        for line in lines:
             with self.subTest(line=line):
                 self.assertRegex(line, pattern)
 
 
-class RetentionTransactionTests(HardeningTestCase):
-    def test_cleanup_failure_never_fails_a_healthy_release(self):
-        operations = FakeOperations(self.deploy, fail_cleanup=True)
-        result = self.deploy.deploy_transaction("b" * 40, operations)
-        self.assertEqual(result.image_cleanup, "FAIL")
-        self.assertEqual(result.rollback, "NOT_REQUIRED")
-        self.assertNotIn("write:" + "a" * 40, operations.events)
-
-    def test_record_failure_skips_cleanup(self):
-        operations = FakeOperations(self.deploy, fail_record=True)
-        result = self.deploy.deploy_transaction("b" * 40, operations)
-        self.assertEqual(result.image_cleanup, "SKIPPED_RECORD_FAILED")
-        self.assertFalse(any(event.startswith("cleanup:") for event in operations.events))
-
-    def test_failed_deployment_never_cleans_images(self):
-        for kwargs in ({"fail_health": True}, {"fail_migration": True}, {"fail_pull": "network"}, {"fail_disk": True}):
-            with self.subTest(kwargs=kwargs):
-                operations = FakeOperations(self.deploy, **kwargs)
-                with self.assertRaises(self.deploy.DeploymentError):
-                    self.deploy.deploy_transaction("b" * 40, operations)
-                self.assertFalse(any(event.startswith(("record:", "cleanup:")) for event in operations.events))
-
-
-class ImageSelectionTests(HardeningTestCase):
-    def test_only_unused_full_sha_application_images_are_selected(self):
-        current = self.image("1", "c", "a")
-        previous = self.image("2", "b", "b")
-        obsolete = self.image("3", "a", "c")
-        in_use = self.image("4", "d", "d")
-        foreign = self.image("5", "e", "e", RepoTags=[f"{self.repository}:{'e' * 40}", "postgres:16-alpine"])
-        manual_tag = self.image("6", "f", "f", RepoTags=[f"{self.repository}:latest"])
-        untagged = self.image("7", "f", "f", RepoTags=[])
-        malformed = {"Id": "not-an-id"}
-        keep = {current["Id"], previous["Id"]}
-        removable, skipped = self.deploy.select_obsolete_images(
-            [current, previous, obsolete, in_use, foreign, manual_tag, untagged, malformed],
-            keep,
-            {in_use["Id"]},
-        )
-        self.assertEqual([image["Id"] for image in removable], [obsolete["Id"]])
-        self.assertEqual(skipped, 4)
-
-    def test_release_from_image_requires_one_tag_and_one_digest(self):
-        image = self.image("1", "c", "a")
-        self.assertEqual(self.deploy.release_from_image(image), self.release("c", "a"))
-        image["RepoTags"].append(f"{self.repository}:{'d' * 40}")
-        self.assertIsNone(self.deploy.release_from_image(image))
-
-
-class ImageCleanupCommandTests(HardeningTestCase):
-    def make_operations(self, images, *, containers=None, rm_fails=(), missing=()):
-        deploy = self.deploy
-        by_reference = {}
-        for image in images:
-            for tag in image["RepoTags"]:
-                by_reference[tag] = image
-                for digest in image["RepoDigests"]:
-                    by_reference[f"{tag}@{digest.partition('@')[2]}"] = image
-            by_reference[image["Id"]] = image
-        containers = containers or {}
-
-        def inspect_image(argv):
-            references = argv[3:]
-            found = [by_reference[ref] for ref in references if ref in by_reference and ref not in missing]
-            if len(found) != len(references):
-                return completed(argv, 1, stderr=b"No such image")
-            return completed(argv, stdout=json.dumps(found).encode())
-
-        def list_images(argv):
-            return completed(argv, stdout="\n".join(image["Id"] for image in images).encode())
-
-        def list_containers(argv):
-            return completed(argv, stdout="\n".join(containers).encode())
-
-        def inspect_containers(argv):
-            return completed(argv, stdout=json.dumps([{"Image": containers[c]} for c in argv[3:]]).encode())
-
-        def remove(argv):
-            return completed(argv, 1 if argv[3] in rm_fails else 0)
-
-        operations = deploy.ProductionOperations()
-        operations.runner = ScriptedRunner(
-            deploy,
-            [
-                ([deploy.DOCKER, "image", "inspect"], inspect_image),
-                ([deploy.DOCKER, "image", "ls"], list_images),
-                ([deploy.DOCKER, "container", "ls"], list_containers),
-                ([deploy.DOCKER, "container", "inspect"], inspect_containers),
-                ([deploy.DOCKER, "image", "rm"], remove),
-            ],
-        )
-        return operations
-
-    def removal_calls(self, operations):
-        return [call for call in operations.runner.calls if call[1:3] == ["image", "rm"]]
-
-    def test_keeps_current_and_previous_and_removes_older_releases(self):
-        current, previous = self.image("1", "c", "a"), self.image("2", "b", "b")
-        older, oldest = self.image("3", "a", "c"), self.image("4", "9", "d")
-        operations = self.make_operations([current, previous, older, oldest])
-        report = operations.cleanup_obsolete_images(self.release("c", "a"), self.release("b", "b"))
-        self.assertEqual(report.status, "PASS")
-        self.assertEqual(report.removed, 2)
-        self.assertEqual(report.retained, 2)
-        self.assertEqual(report.reclaimed_bytes, 800_000_000)
-        self.assertEqual(
-            self.removal_calls(operations),
-            [[self.deploy.DOCKER, "image", "rm", older["Id"]], [self.deploy.DOCKER, "image", "rm", oldest["Id"]]],
-        )
-
-    def test_never_forces_or_prunes_or_touches_volumes(self):
-        current, older = self.image("1", "c", "a"), self.image("3", "a", "c")
-        operations = self.make_operations([current, older])
-        operations.cleanup_obsolete_images(self.release("c", "a"), None)
-        for call in operations.runner.calls:
-            flattened = " ".join(call)
-            for forbidden in ("--force", " -f", "prune", "volume", "system", "builder", "network"):
-                self.assertNotIn(forbidden, flattened)
-            self.assertNotIn("postgres", flattened)
-
-    def test_images_used_by_any_container_are_kept(self):
-        current, older = self.image("1", "c", "a"), self.image("3", "a", "c")
-        operations = self.make_operations([current, older], containers={"e" * 64: older["Id"]})
-        report = operations.cleanup_obsolete_images(self.release("c", "a"), None)
-        self.assertEqual(report.removed, 0)
-        self.assertEqual(self.removal_calls(operations), [])
-
-    def test_unresolved_current_release_skips_all_cleanup(self):
-        current, older = self.image("1", "c", "a"), self.image("3", "a", "c")
-        current_release = self.release("c", "a")
-        operations = self.make_operations([current, older], missing={current_release.reference})
-        report = operations.cleanup_obsolete_images(current_release, None)
-        self.assertEqual(report.status, "SKIPPED_CURRENT_UNRESOLVED")
-        self.assertEqual(self.removal_calls(operations), [])
-
-    def test_refused_removal_is_reported_as_partial(self):
-        current, older = self.image("1", "c", "a"), self.image("3", "a", "c")
-        operations = self.make_operations([current, older], rm_fails={older["Id"]})
-        report = operations.cleanup_obsolete_images(self.release("c", "a"), None)
-        self.assertEqual(report.status, "PARTIAL")
-        self.assertEqual(report.removed, 0)
-        self.assertEqual(report.skipped, 1)
-
-    def test_dry_run_reports_without_removing(self):
-        current, older = self.image("1", "c", "a"), self.image("3", "a", "c")
-        operations = self.make_operations([current, older])
-        report = operations.cleanup_obsolete_images(self.release("c", "a"), None, apply=False)
-        self.assertEqual(report.status, "DRY_RUN")
-        self.assertEqual(report.removed, 1)
-        self.assertEqual(self.removal_calls(operations), [])
-
-    def test_fallback_previous_is_the_newest_other_release(self):
-        current = self.image("1", "c", "a", Created="2026-09-30T00:00:00Z")
-        newer_other = self.image("2", "b", "b", Created="2026-09-20T00:00:00Z")
-        older_other = self.image("3", "a", "c", Created="2026-08-01T00:00:00Z")
-        operations = self.make_operations([current, newer_other, older_other])
-        self.assertEqual(operations.newest_other_release(self.release("c", "a")), self.release("b", "b"))
-
-
 class CommandLineTests(HardeningTestCase):
-    def test_ssm_shaped_arguments_cannot_reach_prune_mode(self):
-        # The SSM document only forwards ^[0-9a-f]{40}$, so the prune flags are
-        # operator-only. A SHA-shaped argument must take the deployment path.
-        self.assertFalse(re.fullmatch(r"[0-9a-f]{40}", self.deploy.PRUNE_FLAG))
-        with mock.patch.object(self.deploy.os, "geteuid", return_value=0), \
-                mock.patch.object(self.deploy, "prune_main", return_value=0) as prune, \
-                mock.patch.object(sys, "argv", ["personalhub-deploy", self.deploy.PRUNE_FLAG, "--unexpected"]):
-            self.assertEqual(self.deploy.main(), 1)
-        prune.assert_not_called()
+    def test_ssm_shaped_arguments_cannot_reach_operator_modes(self):
+        for flag in (self.deploy.PRUNE_FLAG, self.deploy.RECORD_FLAG, self.deploy.APPLY_FLAG):
+            self.assertFalse(re.fullmatch(r"[0-9a-f]{40}", flag))
+        argv_cases = (
+            [self.deploy.PRUNE_FLAG, "--unexpected"],
+            [self.deploy.RECORD_FLAG, "a" * 40],
+            [self.deploy.APPLY_FLAG],
+        )
+        for argv in argv_cases:
+            with self.subTest(argv=argv):
+                with mock.patch.object(self.deploy.os, "geteuid", return_value=0), \
+                        mock.patch.object(self.deploy, "prune_main") as prune, \
+                        mock.patch.object(self.deploy, "record_main") as record, \
+                        mock.patch.object(sys, "argv", ["personalhub-deploy", *argv]), \
+                        mock.patch("sys.stderr"):
+                    self.assertEqual(self.deploy.main(), 1)
+                prune.assert_not_called()
+                record.assert_not_called()
 
 
 if __name__ == "__main__":
