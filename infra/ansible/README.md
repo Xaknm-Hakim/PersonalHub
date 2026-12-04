@@ -75,7 +75,7 @@ The Ubuntu image's SSH service and socket are disabled and masked. Systems Manag
 
 `personalhub-materialize-runtime-env` retrieves the exact PostgreSQL password, Google OAuth client ID and secret, and integration-encryption-key parameters through the instance role and writes `/etc/personalhub/runtime.env` atomically as `root:root` mode `0600`. It never prints values or places them in process arguments. The independent `personalhub-materialize-cloudflared-token` helper retrieves only the Cloudflare Tunnel token and writes `/etc/personalhub/cloudflared-token` with the same ownership and mode. Ansible installs both helpers but never retrieves any secret value itself. The deployment-owned `/etc/personalhub/release.env` selects an immutable ECR image and is intentionally outside Ansible ownership so deployment automation can update releases without changing static host configuration. PostgreSQL data uses a named Docker volume, never the Git checkout or deployment directories.
 
-`personalhub-deploy` is installed as `root:root` mode `0750`. It accepts only an exact full Git SHA from the constrained SSM document, requires a successful pre-deployment backup, runs `prisma migrate deploy`, updates `release.env` atomically, and recreates only the app. Failed post-switch health restores the prior application release when possible; PostgreSQL is never restored automatically.
+`personalhub-deploy` is installed as `root:root` mode `0750`. It accepts only an exact full Git SHA from the constrained SSM document, requires a successful pre-deployment backup, runs `prisma migrate deploy`, updates `release.env` atomically, and recreates only the app. Failed post-switch health restores the prior application release when possible; PostgreSQL is never restored automatically. A backup or migration whose terminal state the helper could not observe is reported as `operation-outcome=UNKNOWN` and leaves `/var/lib/personalhub-deploy/unreconciled-operation`, which blocks later deployments until it is reconciled: `personalhub-deploy --reconcile --clear` on a confirmed terminal state, otherwise by an operator (see `docs/PRODUCTION.md`). A failed or inconclusive observation is never treated as finished or absent. `--tags personalhub_deploy_helper` installs only the helper and the backup service unit, reloads systemd when the unit changed, and asserts the unit's effective `TimeoutStartUSec=10min` and `TimeoutStopUSec=30s`.
 
 The base role keeps UTC, starts systemd time synchronization, enables unattended security updates, and limits persistent journald use to 500 MiB or 14 days. It does not install UFW, fail2ban, SSH, monitoring agents, or perform a distribution upgrade.
 
@@ -102,3 +102,14 @@ sudo systemctl show personalhub-postgres-backup.service \
 ```
 
 Restore rehearsals are operator-run disposable procedures, not Ansible convergence tasks. See `docs/PRODUCTION.md` and `docs/PRODUCTION-RESTORE-REHEARSAL-2026-09-26.md`.
+
+## Helper regression tests
+
+The deployment helper template and Compose topology have offline unit tests. They load the templates directly and never contact AWS, Docker, or the host:
+
+```text
+cd infra/ansible
+python3 -m unittest discover -s tests -v
+```
+
+They need `jinja2` and `PyYAML`. Install them from the hash-pinned `tests/requirements.txt` (`pip install --require-hashes -r tests/requirements.txt` in a virtual environment), or use the ones `ansible-core` from `requirements.txt` brings in. The tests cover the disk-capacity preflight, sanitized failure categories, stage reporting, the deployment workflow's safe-field allowlist, and the image-retention rules described in `docs/PRODUCTION.md`. The `Infrastructure helper tests` job in the `CI` workflow runs them on every pull request and push to `main`, so a failure blocks automatic release.
