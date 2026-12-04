@@ -1,5 +1,9 @@
 ---
-name: Automatic production release
+name: Automatic image publication
+
+# Publication only. A successful main CI run publishes and verifies the exact
+# reviewed image SHA in ECR. Production promotion is a separate, explicit
+# workflow_dispatch of deploy-production.yml; this workflow never deploys.
 
 # yamllint disable-line rule:truthy
 on:
@@ -46,7 +50,7 @@ jobs:
           [[ "$CI_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
           printf 'source_sha=%s\n' "$CI_HEAD_SHA" >> "$GITHUB_OUTPUT"
           {
-            printf '### Automatic production release\n\n'
+            printf '### Automatic image publication\n\n'
             printf -- '- Source SHA: `%s`\n' "$CI_HEAD_SHA"
             printf -- '- CI run: `%s`\n' "$CI_RUN_ID"
             printf -- '- CI result: PASS\n'
@@ -62,26 +66,12 @@ jobs:
     with:
       image_sha: ${{ needs.require-green-main-ci.outputs.source_sha }}
 
-  deploy:
-    name: Deploy current verified revision
-    needs:
-      - require-green-main-ci
-      - publish
-    permissions:
-      contents: read
-      id-token: write
-    uses: ./.github/workflows/deploy-production.yml
-    with:
-      image_sha: ${{ needs.require-green-main-ci.outputs.source_sha }}
-      require_current_main: true
-
   summarize:
     name: Summarize automatic release
     if: always() && github.event.workflow_run.event == 'push'
     needs:
       - require-green-main-ci
       - publish
-      - deploy
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -100,12 +90,10 @@ jobs:
           SCAN_HIGH: ${{ needs.publish.outputs.scan_high }}
           SCAN_MEDIUM: ${{ needs.publish.outputs.scan_medium }}
           SCAN_LOW: ${{ needs.publish.outputs.scan_low }}
-          DEPLOY_JOB_RESULT: ${{ needs.deploy.result }}
-          RELEASE_STATUS: ${{ needs.deploy.outputs.release_status }}
         run: |
           set -euo pipefail
           {
-            printf '### Automatic release chain\n\n'
+            printf '### Automatic publication chain\n\n'
             printf -- '- Source SHA: `%s`\n' "${SOURCE_SHA:-unavailable}"
             printf -- '- CI gate: `%s`\n' "$CI_RESULT"
             printf -- '- Publication: `%s`\n' "$PUBLICATION_RESULT"
@@ -115,6 +103,9 @@ jobs:
               printf -- '- Scan: Critical %s, High %s, Medium %s, Low %s\n' \
                 "$SCAN_CRITICAL" "$SCAN_HIGH" "$SCAN_MEDIUM" "$SCAN_LOW"
             fi
-            printf -- '- Deployment job: `%s`\n' "$DEPLOY_JOB_RESULT"
-            printf -- '- Release result: `%s`\n' "${RELEASE_STATUS:-NOT_RUN}"
+            printf -- '- Production: unchanged; promotion is manual\n'
+            if [ "$PUBLICATION_RESULT" = success ]; then
+              printf '\nTo promote, dispatch `deploy-production.yml` from `main` with '
+              printf '`image_sha=%s` and `promotion=current-main`.\n' "$SOURCE_SHA"
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
