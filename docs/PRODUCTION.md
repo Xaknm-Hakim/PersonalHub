@@ -1,6 +1,6 @@
 # PersonalHub production runtime
 
-Phase 2B runs PostgreSQL and PersonalHub privately and uses a remotely managed Cloudflare Tunnel as the only Internet-facing connector. The production owner is initialized, real product data is present, and Phase 2B.5 provides daily off-host PostgreSQL backups. Phase 2C provides automatic exact-SHA promotion after successful `main` CI plus a retained manual, SSM-mediated deployment path. No service publishes a host port, and the AWS security group retains zero ingress rules.
+Phase 2B runs PostgreSQL and PersonalHub privately and uses a remotely managed Cloudflare Tunnel as the only Internet-facing connector. The production owner is initialized, real product data is present, and Phase 2B.5 provides daily off-host PostgreSQL backups. Phase 2C publishes the exact image automatically after successful `main` CI; production promotion is a manual, SSM-mediated `workflow_dispatch` only. No service publishes a host port, and the AWS security group retains zero ingress rules.
 
 ## Private Compose architecture
 
@@ -55,7 +55,7 @@ Before anything irreversible, the helper proves the previous release image is us
 
 After a failed post-switch health gate, the helper restores the previous release file atomically, recreates only the previous app image, and reports application rollback health. It never automatically restores PostgreSQL. Database rollback is a separate destructive recovery operation requiring explicit review; the newly created S3 dump is its recovery anchor. A schema migration can make application-image rollback incompatible, in which case rollback health is reported as failed and production requires operator intervention.
 
-GitHub reaches this helper only through the Terraform-managed `personalhub-production-deploy` SSM document. The document validates `DeploySha` and has a fixed command; the GitHub deploy role cannot open a session or submit arbitrary shell commands. Automatic releases first require exact-SHA CI, publication, provenance/SBOM verification, a completed zero-Critical scan, and a current-main check. The same manual deployment workflow remains available for reviewed immutable redeployment or application rollback.
+GitHub reaches this helper only through the Terraform-managed `personalhub-production-deploy` SSM document. The document validates `DeploySha` and has a fixed command; the GitHub deploy role cannot open a session or submit arbitrary shell commands. Every promotion is a manual dispatch from `main` that requires published provenance/SBOM-verified artifacts, a completed zero-Critical scan, and either the current `main` head (`promotion=current-main`) or an explicitly declared older main-history SHA (`promotion=rollback`).
 
 ## Disk capacity and image retention
 

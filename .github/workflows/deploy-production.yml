@@ -1,6 +1,9 @@
 ---
 name: Deploy immutable image to production
 
+# Production promotion is manual only. No other workflow calls this one, and it
+# has no push, pull_request, or workflow_run trigger. Automatic main releases
+# stop after publication (release-production.yml).
 # yamllint disable-line rule:truthy
 on:
   workflow_dispatch:
@@ -9,27 +12,16 @@ on:
         description: Full lowercase Git SHA of the published production candidate
         required: true
         type: string
-  workflow_call:
-    inputs:
-      image_sha:
-        description: Exact full lowercase Git SHA from verified publication
+      promotion:
+        description: >-
+          current-main promotes only the current main head. rollback is required
+          for any older main-history SHA.
         required: true
-        type: string
-      require_current_main:
-        description: Refuse deployment when this SHA is no longer the current main head
-        required: false
-        default: false
-        type: boolean
-    outputs:
-      release_status:
-        description: DEPLOYED or SUPERSEDED
-        value: ${{ jobs.deploy.outputs.release_status }}
-      index_digest:
-        description: Verified candidate OCI index digest
-        value: ${{ jobs.deploy.outputs.index_digest }}
-      arm64_digest:
-        description: Verified candidate linux/arm64 manifest digest
-        value: ${{ jobs.deploy.outputs.arm64_digest }}
+        default: current-main
+        type: choice
+        options:
+          - current-main
+          - rollback
 
 permissions:
   contents: read
@@ -51,7 +43,7 @@ env:
   SSM_DOCUMENT: personalhub-production-deploy
   INSTANCE_ID: i-0c60a9a2bca804257
   DEPLOY_SHA: ${{ inputs.image_sha }}
-  REQUIRE_CURRENT_MAIN: ${{ inputs.require_current_main || false }}
+  PROMOTION: ${{ inputs.promotion }}
 
 jobs:
   deploy:
@@ -72,7 +64,18 @@ jobs:
         run: |
           set -euo pipefail
           test "$GITHUB_REF" = "refs/heads/main"
+          test "$GITHUB_EVENT_NAME" = workflow_dispatch
           [[ "$DEPLOY_SHA" =~ ^[0-9a-f]{40}$ ]]
+          case "$PROMOTION" in
+            current-main|rollback) ;;
+            *) printf 'promotion must be current-main or rollback\n' >&2; exit 1 ;;
+          esac
+          {
+            printf '### Production promotion request\n\n'
+            printf -- '- Source SHA: `%s`\n' "$DEPLOY_SHA"
+            printf -- '- Promotion: `%s`\n' "$PROMOTION"
+            printf -- '- Requested by: `%s`\n' "$GITHUB_ACTOR"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Check out main with complete history
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -88,6 +91,24 @@ jobs:
           git cat-file -e "$DEPLOY_SHA^{commit}"
           git merge-base --is-ancestor "$DEPLOY_SHA" HEAD
           printf 'commit-on-main=PASS\n'
+          main_head=$(git rev-parse HEAD)
+          case "$PROMOTION" in
+            current-main)
+              if [ "$DEPLOY_SHA" != "$main_head" ]; then
+                printf 'promotion=current-main requires the current main head; '
+                printf 'dispatch with promotion=rollback to select an older SHA\n'
+                exit 1
+              fi >&2
+              ;;
+            rollback)
+              if [ "$DEPLOY_SHA" = "$main_head" ]; then
+                printf 'promotion=rollback cannot select the current main head\n' >&2
+                exit 1
+              fi
+              ;;
+            *) exit 1 ;;
+          esac
+          printf 'promotion=%s\n' "$PROMOTION"
 
       - name: Configure temporary AWS credentials through GitHub OIDC
         uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
@@ -232,23 +253,24 @@ jobs:
           [[ "$DEPLOY_SHA" =~ ^[0-9a-f]{40}$ ]]
           parameters=$(jq -cn --arg sha "$DEPLOY_SHA" '{DeploySha:[$sha]}')
 
-          if [ "$REQUIRE_CURRENT_MAIN" = true ]; then
-            current_main=$(gh api \
-              "repos/$GITHUB_REPOSITORY/git/ref/heads/main" \
-              --jq '.object.sha')
-            [[ "$current_main" =~ ^[0-9a-f]{40}$ ]]
-            printf 'current-main-sha=%s\n' "$current_main"
-            if [ "$current_main" != "$DEPLOY_SHA" ]; then
-              printf 'superseded=true\n' >> "$GITHUB_OUTPUT"
-              printf 'release-status=SUPERSEDED\n'
-              {
-                printf '### Production release\n\n'
-                printf -- '- Source SHA: `%s`\n' "$DEPLOY_SHA"
-                printf -- '- Current main SHA: `%s`\n' "$current_main"
-                printf -- '- Result: **SUPERSEDED** (production unchanged)\n'
-              } >> "$GITHUB_STEP_SUMMARY"
-              exit 0
-            fi
+          # Re-read main immediately before invoking production. An ordinary
+          # promotion must still be the head; a rollback must still not be it.
+          current_main=$(gh api \
+            "repos/$GITHUB_REPOSITORY/git/ref/heads/main" \
+            --jq '.object.sha')
+          [[ "$current_main" =~ ^[0-9a-f]{40}$ ]]
+          printf 'current-main-sha=%s\n' "$current_main"
+          if { [ "$PROMOTION" = current-main ] && [ "$current_main" != "$DEPLOY_SHA" ]; } ||
+            { [ "$PROMOTION" = rollback ] && [ "$current_main" = "$DEPLOY_SHA" ]; }; then
+            printf 'release-status=REFUSED\n'
+            {
+              printf '### Production release\n\n'
+              printf -- '- Source SHA: `%s`\n' "$DEPLOY_SHA"
+              printf -- '- Promotion: `%s`\n' "$PROMOTION"
+              printf -- '- Current main SHA: `%s`\n' "$current_main"
+              printf -- '- Result: **REFUSED**, main changed since dispatch (production unchanged)\n'
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
           fi
 
           command_id=$(aws ssm send-command \
