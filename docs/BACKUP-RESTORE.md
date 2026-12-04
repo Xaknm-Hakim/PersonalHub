@@ -1,5 +1,7 @@
 # PostgreSQL backup and restore
 
+This page covers the local overhaul Compose stack. Production backups run from a systemd timer to S3 and before every deployment; see "Scheduled PostgreSQL backups" in [PRODUCTION.md](PRODUCTION.md) and the summary in [OPERATIONS.md](OPERATIONS.md).
+
 `scripts/backup-pg.sh [database]` creates a PostgreSQL custom-format (`pg_dump -Fc`) archive from the isolated overhaul Compose service. PostgreSQL makes the dump MVCC-consistent; the app is not stopped. The script requires the explicit overhaul environment, writes through a partial file, requires a nonempty dump, and validates the archive with `pg_restore -l` before publishing it under `backups/postgres/`.
 
 `scripts/restore-pg.sh archive.dump [database]` validates the archive before any mutation, then requires the exact confirmation `RESTORE database`. It takes a separately verified safety dump before replacing the target. If the isolated overhaul app was running, it is stopped during replacement and restarted afterward. The scripts address only `docker-compose.overhaul.yml`; they do not operate on SQLite or the legacy port-3001 service.

@@ -1,4 +1,8 @@
 {
-  "ignorePatterns": ["next-env.d.ts"],
+  "ignorePatterns": [
+    "next-env.d.ts",
+    "integrations/**/dist/**",
+    "integrations/**/node_modules/**"
+  ],
   "extends": ["next/core-web-vitals", "next/typescript"]
 }

@@ -177,30 +177,80 @@ export async function deleteTask(idValue: string) {
   await prisma.task.delete({ where: { id: safeId } });
   return item;
 }
-export async function findTasks(
-  filters: {
-    status?: string;
-    priority?: string;
-    q?: string;
-    tagId?: string;
-  } = {}
+export type TaskFilters = {
+  status?: string;
+  priority?: string;
+  q?: string;
+  tagId?: string;
+  projectId?: string;
+};
+function taskWhere(filters: TaskFilters): Prisma.TaskWhereInput {
+  return {
+    ...(filters.status ? { status: filters.status } : {}),
+    ...(filters.priority ? { priority: filters.priority } : {}),
+    ...(filters.tagId ? { tags: { some: { id: filters.tagId } } } : {}),
+    ...(filters.projectId ? { projectId: filters.projectId } : {}),
+    ...(filters.q
+      ? {
+          OR: [
+            { title: { contains: filters.q, mode: "insensitive" } },
+            { description: { contains: filters.q, mode: "insensitive" } }
+          ]
+        }
+      : {})
+  };
+}
+// `id` is the final tiebreaker so offset pages are deterministic.
+const taskListOrder: Prisma.TaskOrderByWithRelationInput[] = [
+  { dueDate: "asc" },
+  { createdAt: "desc" },
+  { id: "asc" }
+];
+export async function findTasks(filters: TaskFilters = {}) {
+  return prisma.task.findMany({
+    where: taskWhere(filters),
+    include: { tags: true, project: true },
+    orderBy: taskListOrder
+  });
+}
+/** Fetches `limit + 1` rows from `offset` so the caller can detect a next page. */
+export async function findTasksPage(
+  filters: TaskFilters,
+  offset: number,
+  limit: number
 ) {
   return prisma.task.findMany({
-    where: {
-      ...(filters.status ? { status: filters.status } : {}),
-      ...(filters.priority ? { priority: filters.priority } : {}),
-      ...(filters.tagId ? { tags: { some: { id: filters.tagId } } } : {}),
-      ...(filters.q
-        ? {
-            OR: [
-              { title: { contains: filters.q, mode: "insensitive" } },
-              { description: { contains: filters.q, mode: "insensitive" } }
-            ]
-          }
-        : {})
-    },
+    where: taskWhere(filters),
     include: { tags: true, project: true },
-    orderBy: [{ dueDate: "asc" }, { createdAt: "desc" }]
+    orderBy: taskListOrder,
+    skip: offset,
+    take: limit + 1
+  });
+}
+/**
+ * API task detail projection: only the columns and relations `taskDetailDto`
+ * returns. Linked notes are never loaded, and the project relation is limited
+ * to id, title, and status.
+ */
+export const taskDetailSelect = {
+  id: true,
+  title: true,
+  description: true,
+  status: true,
+  priority: true,
+  startDate: true,
+  dueDate: true,
+  completedAt: true,
+  projectId: true,
+  createdAt: true,
+  updatedAt: true,
+  tags: { select: { id: true, name: true, color: true } },
+  project: { select: { id: true, title: true, status: true } }
+} satisfies Prisma.TaskSelect;
+export async function taskDetailById(idValue: string) {
+  return prisma.task.findUnique({
+    where: { id: parse(id, idValue) },
+    select: taskDetailSelect
   });
 }
 export async function taskById(idValue: string) {
@@ -260,3 +310,31 @@ export const taskDto = (
       color: tag.color
     }))
   };
+
+/** Single-task read DTO: the list DTO plus timestamps and a minimal project reference. */
+export const taskDetailDto = (task: {
+  id: string;
+  title: string;
+  description: string | null;
+  status: string;
+  priority: string;
+  startDate: Date | null;
+  dueDate: Date | null;
+  completedAt: Date | null;
+  projectId: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+  tags: { id: string; name: string; color: string | null }[];
+  project: { id: string; title: string; status: string } | null;
+}) => ({
+  ...taskDto(task)!,
+  createdAt: task.createdAt.toISOString(),
+  updatedAt: task.updatedAt.toISOString(),
+  project: task.project
+    ? {
+        id: task.project.id,
+        title: task.project.title,
+        status: task.project.status
+      }
+    : null
+});

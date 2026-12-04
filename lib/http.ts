@@ -66,10 +66,25 @@ export class AccessError extends Error {
     this.name = "AccessError";
   }
 }
+const noStore = { "Cache-Control": "no-store" } as const;
+
 export const ok = (data: unknown, status = 200) =>
+  NextResponse.json({ data }, { status, headers: noStore });
+
+/** A list page: `data` stays an array so existing list clients keep working. */
+export const okPage = (
+  data: unknown[],
+  page: { limit: number; nextCursor: string | null },
+  meta?: Record<string, unknown>
+) =>
+  NextResponse.json(meta ? { data, page, meta } : { data, page }, {
+    headers: noStore
+  });
+
+export const notFound = (entity: string) =>
   NextResponse.json(
-    { data },
-    { status, headers: { "Cache-Control": "no-store" } }
+    { error: { code: "NOT_FOUND", message: `${entity} was not found.` } },
+    { status: 404, headers: noStore }
   );
 export function apiError(error: unknown) {
   if (error instanceof AuthError)
@@ -78,7 +93,7 @@ export function apiError(error: unknown) {
       {
         status: error.status,
         headers: {
-          "Cache-Control": "no-store",
+          ...noStore,
           ...(error.status === 401
             ? { "WWW-Authenticate": 'Bearer realm="PersonalHub"' }
             : {})
@@ -88,7 +103,7 @@ export function apiError(error: unknown) {
   if (error instanceof AccessError)
     return NextResponse.json(
       { error: { code: error.code, message: error.message } },
-      { status: error.status }
+      { status: error.status, headers: noStore }
     );
   if (error instanceof Response) return error;
   if (error instanceof ValidationError)
@@ -100,7 +115,7 @@ export function apiError(error: unknown) {
           fields: error.fields
         }
       },
-      { status: 422 }
+      { status: 422, headers: noStore }
     );
   if (error instanceof SyntaxError)
     return NextResponse.json(
@@ -110,13 +125,13 @@ export function apiError(error: unknown) {
           message: "Request body must be valid JSON."
         }
       },
-      { status: 400 }
+      { status: 400, headers: noStore }
     );
   logEvent("error", "api_internal_error", {
     errorType: error instanceof Error ? error.name : typeof error
   });
   return NextResponse.json(
     { error: { code: "INTERNAL_ERROR", message: "Unexpected server error." } },
-    { status: 500 }
+    { status: 500, headers: noStore }
   );
 }
