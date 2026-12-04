@@ -32,6 +32,10 @@ concurrency:
   cancel-in-progress: false
 
 env:
+  # SSM must start the command within this window or it never runs.
+  SSM_DELIVERY_TIMEOUT_SECONDS: 120
+  # Delivery 120 s + host helper budget 2900 s (HELPER_BUDGET_SECONDS) + 180 s.
+  SSM_WAIT_BUDGET_SECONDS: 3200
   AWS_REGION: ap-southeast-1
   AWS_ROLE_ARN: arn:aws:iam::210855481769:role/personalhub-production-github-deploy
   ECR_REGISTRY: 210855481769.dkr.ecr.ap-southeast-1.amazonaws.com
@@ -45,7 +49,9 @@ jobs:
   deploy:
     name: Validate and deploy production release
     runs-on: ubuntu-24.04
-    timeout-minutes: 50
+    # Bounded above the SSM wait budget (delivery 120 s + host helper
+    # 2900 s + 180 s margin = 3200 s) plus the verification steps before it.
+    timeout-minutes: 70
     outputs:
       release_status: ${{ steps.outcome.outputs.release_status }}
       index_digest: ${{ steps.candidate.outputs.index_digest }}
@@ -111,6 +117,8 @@ jobs:
           role-to-assume: ${{ env.AWS_ROLE_ARN }}
           role-session-name: PersonalHubGitHubDeploy-${{ github.run_id }}
           output-credentials: false
+          # One hour covers verification plus the 3200-second SSM wait budget.
+          role-duration-seconds: 3600
 
       - name: Verify assumed deploy-role identity
         shell: bash
@@ -271,12 +279,19 @@ jobs:
             --document-name "$SSM_DOCUMENT" \
             --parameters "$parameters" \
             --comment "PersonalHub production deployment $DEPLOY_SHA" \
-            --timeout-seconds 3600 \
+            --timeout-seconds "$SSM_DELIVERY_TIMEOUT_SECONDS" \
             --query 'Command.CommandId' \
             --output text)
+          [[ "$command_id" =~ ^[0-9a-f-]{36}$ ]]
           printf 'superseded=false\n' >> "$GITHUB_OUTPUT"
           printf 'command_id=%s\n' "$command_id" >> "$GITHUB_OUTPUT"
           printf 'ssm-command-submitted=PASS\n'
+          printf 'ssm-command-id=%s\n' "$command_id"
+          {
+            printf '### Production deployment submitted\n\n'
+            printf -- '- Source SHA: `%s`\n' "$DEPLOY_SHA"
+            printf -- '- SSM command ID: `%s`\n' "$command_id"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Wait for bounded deployment completion
         id: deployment
@@ -288,7 +303,24 @@ jobs:
           set -euo pipefail
           completed=false
           status=Pending
-          for _ in $(seq 1 90); do
+          # Poll for SSM delivery + the helper's own budget + a margin. Running
+          # out of time means the outcome is unknown, not failed.
+          poll_deadline=$((SECONDS + SSM_WAIT_BUDGET_SECONDS))
+          unknown_outcome() {
+            printf 'deployment-outcome=UNKNOWN ssm-command-id=%s reason=%s\n' "$COMMAND_ID" "$1" >&2
+            {
+              printf '### Production deployment outcome UNKNOWN\n\n'
+              printf -- '- Source SHA: `%s`\n' "$DEPLOY_SHA"
+              printf -- '- SSM command ID: `%s`\n' "$COMMAND_ID"
+              printf -- '- Last observed SSM status: `%s`\n' "$status"
+              printf -- '- Reason: %s\n\n' "$1"
+              printf 'Do not retry. Reconcile first: confirm the SSM command reached a terminal '
+              printf 'state, then compare /etc/personalhub/release.env and the running app image '
+              printf 'with the intended SHA (docs/PRODUCTION.md, "Unknown deployment outcome").\n'
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          }
+          while [ "$SECONDS" -lt "$poll_deadline" ]; do
             set +e
             status=$(aws ssm get-command-invocation \
               --region "$AWS_REGION" \
@@ -303,22 +335,21 @@ jobs:
               continue
             fi
             case "$status" in
-              Success|Cancelled|Failed|TimedOut|Cancelling)
+              Success|Cancelled|Failed|TimedOut)
                 completed=true
                 break
                 ;;
-              Pending|InProgress|Delayed)
+              # Cancelling is not terminal: the helper may still be running.
+              Pending|InProgress|Delayed|Cancelling)
                 sleep 20
                 ;;
               *)
-                printf 'Unexpected SSM command status.\n' >&2
-                exit 1
+                unknown_outcome "unexpected SSM status"
                 ;;
             esac
           done
           if [ "$completed" != true ]; then
-            printf 'Deployment polling timed out.\n' >&2
-            exit 1
+            unknown_outcome "polling budget exhausted"
           fi
 
           aws ssm get-command-invocation \
@@ -336,9 +367,33 @@ jobs:
 
           if [ "$status" != Success ]; then
             printf 'deployment-status=%s\n' "$status" >&2
-            safe_failure_fields='^(target-sha|backup-object|migration-result|'
+            # Only fixed host-helper fields with a restricted character set are
+            # surfaced; raw Docker, AWS, or migration output is never echoed.
+            safe_failure_fields='^(target-sha|failed-stage|failure-detail|disk-constrained|'
+            safe_failure_fields+='disk-free-bytes|disk-required-bytes|disk-free-inodes|'
+            safe_failure_fields+='disk-required-inodes|operation-outcome|unreconciled-operation|'
+            safe_failure_fields+='release-switch|backup-object|migration-result|'
             safe_failure_fields+='app-health|application-rollback|deployment-result)='
-            grep -E "$safe_failure_fields" /tmp/personalhub-deploy.stderr >&2 || true
+            safe_failure_fields+='[A-Za-z0-9:/._= -]{0,200}$'
+            grep -E "$safe_failure_fields" /tmp/personalhub-deploy.stderr \
+              > /tmp/personalhub-deploy.failure || true
+            cat /tmp/personalhub-deploy.failure >&2
+            failed_stage=$(sed -n 's/^failed-stage=\([a-z0-9-]*\)$/\1/p' \
+              /tmp/personalhub-deploy.failure | head -n 1)
+            {
+              printf '### Production deployment failed\n\n'
+              printf -- '- Source SHA: `%s`\n' "$DEPLOY_SHA"
+              printf -- '- SSM status: `%s`\n' "$status"
+              printf -- '- Host stage: `%s`\n' "${failed_stage:-unreported}"
+              while IFS= read -r line; do
+                printf -- '- `%s`\n' "$line"
+              done < /tmp/personalhub-deploy.failure
+              if grep -Fxq 'operation-outcome=UNKNOWN' /tmp/personalhub-deploy.failure; then
+                printf '\nA host backup or migration outcome is UNKNOWN. Further deployments are '
+                printf 'refused until an operator runs `personalhub-deploy --reconcile` '
+                printf '(docs/PRODUCTION.md, "Unreconciled backup or migration").\n'
+              fi
+            } >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
 
@@ -346,6 +401,10 @@ jobs:
           grep -Fx "final-deployed-sha=$DEPLOY_SHA" /tmp/personalhub-deploy.stdout >/dev/null
           safe_success_fields='^(target-sha|previous-sha|candidate-digest|backup-object|'
           safe_success_fields+='migration-result|app-health|application-rollback|final-deployed-sha|'
+          safe_success_fields+='disk-constrained|disk-free-bytes|disk-required-bytes|'
+          safe_success_fields+='disk-free-inodes|disk-required-inodes|retained-previous-sha|'
+          safe_success_fields+='image-cleanup|image-cleanup-removed|image-cleanup-retained|'
+          safe_success_fields+='image-cleanup-skipped|image-cleanup-reclaimed-bytes|'
           safe_success_fields+='deployment-duration-seconds|deployment-result)='
           grep -E "$safe_success_fields" /tmp/personalhub-deploy.stdout
           printf 'deployment-status=Success\n'
@@ -373,6 +432,6 @@ jobs:
             printf -- '- ARM64 manifest: `%s`\n' "$ARM64_DIGEST"
             while IFS= read -r line; do
               printf -- '- %s\n' "$line"
-            done < <(grep -E '^(backup-object|migration-result|app-health|application-rollback|final-deployed-sha|deployment-result)=' \
+            done < <(grep -E '^(backup-object|migration-result|app-health|application-rollback|image-cleanup|final-deployed-sha|deployment-result)=' \
               /tmp/personalhub-deploy.stdout)
           } >> "$GITHUB_STEP_SUMMARY"

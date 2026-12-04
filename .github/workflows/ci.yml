@@ -71,3 +71,38 @@ jobs:
 
       - name: Verify tracked-file whitespace
         run: git diff --check "$(git hash-object -t tree /dev/null)" HEAD
+
+  # Offline tests for the production deployment helper and Compose isolation.
+  # This job is part of the workflow named CI, so a failure here fails CI and
+  # release-production.yml (which requires a successful CI run) does not
+  # release. It has no path filter so the check reports on every PR.
+  infrastructure:
+    name: Infrastructure helper tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    steps:
+      - name: Check out the exact source revision
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Install hash-pinned test dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 --version
+          python3 -m venv "$RUNNER_TEMP/infra-tests"
+          "$RUNNER_TEMP/infra-tests/bin/pip" install \
+            --disable-pip-version-check \
+            --require-hashes \
+            --only-binary=:all: \
+            -r infra/ansible/tests/requirements.txt
+
+      - name: Run deployment-helper and Compose isolation tests
+        shell: bash
+        working-directory: infra/ansible
+        run: |
+          set -euo pipefail
+          # unittest exits non-zero when no tests are discovered (Python 3.12+).
+          "$RUNNER_TEMP/infra-tests/bin/python" -m unittest discover -s tests -v

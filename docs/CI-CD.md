@@ -19,7 +19,9 @@ Every referenced GitHub Action is pinned to an immutable upstream commit SHA. Th
 - every pull request;
 - every push to `main`.
 
-It has only `contents: read` permission and does not request an OIDC token or access AWS. The Ubuntu runner uses Node.js 22 and the locked npm dependency graph. The gates are:
+It has only `contents: read` permission and does not request an OIDC token or access AWS. It has two jobs, and both must pass for the CI run to succeed. Automatic production release requires a successful CI run, so a failure in either job blocks release.
+
+The `Application gates` job uses Node.js 22 and the locked npm dependency graph. Its gates are:
 
 1. `npm ci`;
 2. unit tests;
@@ -32,6 +34,8 @@ It has only `contents: read` permission and does not request an OIDC token or ac
 9. reviewed Chromium installation;
 10. disposable production browser tests;
 11. `git diff --check`.
+
+The `Infrastructure helper tests` job runs the offline unit tests in `infra/ansible/tests` (deployment helper transaction, disk-capacity preflight, sanitized failure reporting, image retention, the deployment workflow's safe-field allowlist, and production Compose network isolation). It installs Jinja2 and PyYAML into a throwaway virtual environment from the hash-pinned `infra/ansible/tests/requirements.txt` (wheels only) and never contacts AWS, Docker, or the host. Neither job has a path filter, so both checks report on every pull request and can be marked as required checks under branch protection.
 
 The integration and browser harnesses create isolated PostgreSQL 16 containers with generated test-only credentials and remove their containers and volumes afterward. They never retrieve production configuration.
 
@@ -116,18 +120,24 @@ A successful publication, manual or automatic, only creates a verified candidate
 
 If `main` changes between dispatch and the pre-command re-read so the rule no longer holds, the workflow reports `REFUSED`, does not invoke production, and fails so the operator re-dispatches deliberately. The job summary records the SHA, the promotion type, and who dispatched it.
 
-The workflow assumes only the deploy role and invokes the fixed custom SSM document. It cannot send arbitrary shell content. It polls the command with a bounded timeout and exposes only safe release, digest, backup, migration, health, and rollback status fields.
+The workflow assumes only the deploy role and invokes the fixed custom SSM document. It cannot send arbitrary shell content. It polls the command with a bounded timeout and exposes only safe release, digest, disk-capacity, backup, migration, health, rollback, and image-cleanup status fields. On failure it surfaces only allowlisted `key=value` lines with a restricted character set and writes the host-reported `failed-stage` to the job summary, because the GitHub step that fails is always "Wait for bounded deployment completion" whatever stage failed on the host.
 
 The host helper serializes deployments with a non-blocking lock and then:
 
 1. validates the exact SHA and fixed ECR repository;
 2. verifies the current app, PostgreSQL, cloudflared, internal health, and public health;
-3. resolves the candidate index digest and ARM64 manifest, pulls by immutable digest, and checks source/revision labels;
-4. requires a new successful `personalhub-postgres-backup.service` run and records its S3 object;
-5. runs only `prisma migrate deploy` in the candidate image;
-6. atomically writes the exact candidate reference to `/etc/personalhub/release.env`;
-7. force-recreates only the app service;
-8. verifies bounded internal/public health and confirms PostgreSQL and cloudflared container identities did not change.
+3. proves the exact previous release image is usable locally, so rollback needs no registry;
+4. resolves the candidate index digest and ARM64 manifest;
+5. checks free bytes and inodes on the actual image-store and backup filesystems and fails with `failed-stage=disk-capacity` before pulling if they are insufficient;
+6. pulls by immutable digest with a bounded timeout, checks source/revision labels, and re-checks capacity for the backup and migration;
+7. requires a new successful `personalhub-postgres-backup.service` run and records its S3 object;
+8. runs only `prisma migrate deploy` in the candidate image (`--pull never`);
+9. refuses to switch without time for the switch plus a full rollback, then atomically writes the exact candidate reference to `/etc/personalhub/release.env`;
+10. force-recreates only the app service with `--pull never`;
+11. verifies bounded internal/public health and confirms PostgreSQL and cloudflared container identities did not change;
+12. after success only, records the previous release in `/etc/personalhub/previous-release.env` and removes obsolete PersonalHub application images (best effort, fail closed; see `docs/PRODUCTION.md`).
+
+The helper's 2,900-second run budget, SSM's 120-second delivery and 3,600-second execution timeouts, the workflow's 3,200-second polling budget, the one-hour deploy credentials, and the 70-minute job timeout are aligned and pinned by tests. A polling timeout is reported as `deployment-outcome=UNKNOWN` with the SSM command ID and must be reconciled before any retry. A backup or migration whose outcome the helper could not observe is reported as `operation-outcome=UNKNOWN`, and the helper refuses every later deployment until it is reconciled, by `personalhub-deploy --reconcile --clear` on a confirmed terminal state or otherwise by an operator (see `docs/PRODUCTION.md`).
 
 If post-switch application health fails, the helper atomically restores the prior immutable release, recreates only the app, and reports whether application rollback recovered health. It never automatically restores PostgreSQL. A migration may not be backward compatible with the previous application; if rollback health fails, the database remains untouched, the pre-deployment S3 backup remains the recovery anchor, and an operator must perform a separately reviewed recovery.
 
