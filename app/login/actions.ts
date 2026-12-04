@@ -40,7 +40,9 @@ export async function loginAction(
           : "The password is incorrect."
     };
   await setSessionCookie(result.token, result.expiresAt);
-  // Owner logins are rare, so this keeps auth tables bounded without a scheduler.
+  // Owner logins are rare, so this keeps auth tables bounded without a
+  // scheduler. Cleanup deletes in bounded batches and delays the login by at
+  // most authPruneLimits.requestBudgetMs (lib/auth/maintenance.ts).
   await pruneExpiredAuthStateQuietly();
   redirect("/");
 }

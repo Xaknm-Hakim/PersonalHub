@@ -13,16 +13,28 @@ The production Compose `app` healthcheck calls it every 10 seconds with a 5-seco
 
 The probe cannot exhaust database connections or leave queries running:
 
-| Bound                         | Value   | Effect                                                                                                                |
-| ----------------------------- | ------- | --------------------------------------------------------------------------------------------------------------------- |
-| Single flight                 | 1 probe | Concurrent and repeated health requests share one in-flight probe, so health checks hold at most one pool connection. |
-| Pool wait (`maxWait`)         | 1 s     | Gives up instead of queueing behind application queries when the pool is busy.                                        |
-| `SET LOCAL statement_timeout` | 1.5 s   | PostgreSQL cancels the query server-side, freeing the backend. Scoped to the probe's transaction only.                |
-| Transaction `timeout`         | 2.5 s   | Prisma rolls back and releases the connection if the server does not answer at all.                                   |
-| Response deadline             | 3 s     | The HTTP answer is always prompt, inside the 5-second container healthcheck timeout.                                  |
-| Stale probe                   | 10 s    | A probe that never settles is abandoned so later checks can recover.                                                  |
+| Bound                         | Value    | Effect                                                                                                                |
+| ----------------------------- | -------- | --------------------------------------------------------------------------------------------------------------------- |
+| Single flight                 | 1 probe  | Concurrent and repeated health requests share one in-flight probe, so health checks hold at most one pool connection. |
+| Pool wait (`maxWait`)         | 1 s      | Gives up instead of queueing behind application queries when the pool is busy.                                        |
+| `SET LOCAL statement_timeout` | 1.5 s    | PostgreSQL cancels the query server-side, freeing the backend. Scoped to the probe's transaction only.                |
+| Transaction `timeout`         | 2.5 s    | Prisma rolls back and releases the connection if the server does not answer at all.                                   |
+| Response deadline             | 3 s      | The HTTP answer is always prompt, inside the 5-second container healthcheck timeout.                                  |
+| Stale probe                   | 10 s     | A probe that never settles is abandoned so later checks can recover.                                                  |
+| Unsettled probe cap           | 2 probes | If the stale probe and its successor are both still stuck, further checks return 503 at once without using the pool.  |
 
 `tests/health.integration.test.ts` proves the server-side cancellation against PostgreSQL (`pg_sleep` is cancelled at about 1.5 s and no longer appears in `pg_stat_activity`).
+
+### Limits under driver or network stalls
+
+The statement timeout and the transaction timeout only work while something answers: PostgreSQL enforces the first, and the Prisma query engine enforces the second by sending a rollback. If the driver or the network stalls instead, for example a half-open TCP connection after a host or network failure, neither can release the connection, and the application cannot cancel the stuck probe either. What holds in that case:
+
+- The HTTP response still arrives within 3 seconds as `503`.
+- A stuck probe keeps one pool connection until the operating system or the query engine abandons the socket. With default Linux TCP settings that can take many minutes.
+- After 10 seconds a second probe may start, so health checks pin **at most two** pool connections. While both are stuck, every check fails fast with `HealthProbeStuckError` in the log and uses no connection. Checks recover as soon as either probe settles.
+- Application queries share the same pool and socket behaviour, so in this state the app is degraded whether or not health checks run.
+
+Not done here, because it changes production configuration: Prisma's PostgreSQL connection URL accepts `socket_timeout` (seconds to wait for a single query, no default) alongside `connect_timeout` (default 5) and `pool_timeout` (default 10), per the [Prisma PostgreSQL connector reference](https://www.prisma.io/docs/orm/v6/overview/databases/postgresql). Adding a conservative `socket_timeout` to `DATABASE_URL`, longer than the slowest legitimate query, would bound a stalled socket for health probes and application queries alike. Validate it on a disposable database before considering it for production.
 
 ## Logs
 
@@ -37,7 +49,7 @@ The application writes one JSON object per line to stdout/stderr (`lib/logging.t
 | `login_failed`, `login_rate_limited`                                                        | warn        | Wrong password, or attempt refused by the throttle.                                                                                                                                                                                                                                                                                                           |
 | `api_authentication_failed`                                                                 | warn        | Missing, invalid, or under-scoped API token (`reason`).                                                                                                                                                                                                                                                                                                       |
 | `google_calendar_sync_failed`                                                               | warn        | Google Calendar push failed (`errorCode`, counts).                                                                                                                                                                                                                                                                                                            |
-| `auth_state_pruned`, `auth_state_prune_failed`                                              | info / warn | Cleanup of expired sessions and stale throttle rows (runs after each successful owner login and on about 1 in 20 failed or throttled attempts).                                                                                                                                                                                                               |
+| `auth_state_pruned`, `auth_state_prune_deferred`, `auth_state_prune_failed`                 | info / warn | Cleanup of expired sessions and stale throttle rows (runs after each successful owner login and on about 1 in 20 failed or throttled attempts).                                                                                                                                                                                                               |
 | `login_succeeded`, `logout_succeeded`, `api_token_created`, `api_token_revoked`, `google_*` | info        | Normal audit-style events.                                                                                                                                                                                                                                                                                                                                    |
 
 To read them on the host:

@@ -56,4 +56,87 @@ describe("authentication state pruning", () => {
       throttles: 0
     });
   });
+
+  const staleRows = (count: number, prefix: string, at: Date) =>
+    prisma.loginThrottle.createMany({
+      data: Array.from({ length: count }, (_, index) => ({
+        key: `${prefix}-${index}`,
+        windowStart: at,
+        failureCount: 1,
+        updatedAt: at
+      }))
+    });
+
+  it("deletes a bounded batch per run and drains a backlog over several runs", async () => {
+    const now = new Date();
+    await staleRows(7, "backlog", new Date(now.getTime() - 48 * 3600 * 1000));
+    expect(await pruneExpiredAuthState(now, 3)).toEqual({
+      sessions: 0,
+      throttles: 3
+    });
+    expect(await prisma.loginThrottle.count()).toBe(4);
+    expect((await pruneExpiredAuthState(now, 3)).throttles).toBe(3);
+    expect((await pruneExpiredAuthState(now, 3)).throttles).toBe(1);
+    expect(await prisma.loginThrottle.count()).toBe(0);
+  });
+
+  it("skips rows a concurrent login holds instead of waiting for them", async () => {
+    const now = new Date();
+    await staleRows(3, "held", new Date(now.getTime() - 48 * 3600 * 1000));
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => (release = resolve));
+    let locked!: () => void;
+    const lockTaken = new Promise<void>((resolve) => (locked = resolve));
+    const holder = prisma.$transaction(
+      async (tx) => {
+        await tx.$queryRaw`SELECT "key" FROM "LoginThrottle" WHERE "key" = 'held-0' FOR UPDATE`;
+        locked();
+        await released;
+      },
+      { timeout: 10_000 }
+    );
+    await lockTaken;
+    const started = Date.now();
+    const result = await pruneExpiredAuthState(now);
+    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(result.throttles).toBe(2);
+    release();
+    await holder;
+    expect(
+      (await prisma.loginThrottle.findMany()).map((row) => row.key)
+    ).toEqual(["held-0"]);
+  });
+
+  it("compares timestamps in UTC whatever the session time zone", async () => {
+    const now = new Date();
+    // 23 hours old: not yet stale. A time-zone slip of a few hours would
+    // wrongly delete it (or, for 25 hours, wrongly keep it).
+    await staleRows(1, "fresh", new Date(now.getTime() - 23 * 3600 * 1000));
+    await staleRows(1, "stale", new Date(now.getTime() - 25 * 3600 * 1000));
+    const [{ name }] = await prisma.$queryRaw<
+      { name: string }[]
+    >`SELECT current_database() AS name`;
+    try {
+      for (const zone of ["Pacific/Kiritimati", "America/Adak"]) {
+        await prisma.$executeRawUnsafe(
+          `ALTER DATABASE "${name}" SET timezone TO '${zone}'`
+        );
+        // New connections pick up the database default.
+        await prisma.$disconnect();
+        const [{ current }] = await prisma.$queryRaw<
+          { current: string }[]
+        >`SELECT current_setting('TimeZone') AS current`;
+        expect(current).toBe(zone);
+        expect(await pruneExpiredAuthState(now)).toMatchObject({
+          throttles: zone === "Pacific/Kiritimati" ? 1 : 0
+        });
+      }
+    } finally {
+      await prisma.$executeRawUnsafe(`ALTER DATABASE "${name}" RESET timezone`);
+      await prisma.$disconnect();
+    }
+    expect(
+      (await prisma.loginThrottle.findMany()).map((row) => row.key)
+    ).toEqual(["fresh-0"]);
+  });
 });

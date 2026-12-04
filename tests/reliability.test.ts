@@ -103,6 +103,37 @@ describe("health check", () => {
     expect(transaction).toHaveBeenCalledTimes(2);
   });
 
+  it("pins at most two connections during a driver-level stall, then fails fast", async () => {
+    vi.useFakeTimers();
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    // Each probe's query hangs until the test releases it, like a half-open
+    // socket that neither the database nor the query engine answers.
+    const releases: (() => void)[] = [];
+    queryBehaviour = () =>
+      new Promise((resolve) => releases.push(() => resolve([{ ok: 1 }])));
+    const { GET } = await import("@/app/api/health/route");
+
+    // A long stall: health is polled every 10 s for two minutes.
+    for (let poll = 0; poll < 12; poll++) {
+      const response = GET();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect((await response).status).toBe(503);
+    }
+    // Without the cap this would be 12 transactions holding 12 connections.
+    expect(transaction).toHaveBeenCalledTimes(2);
+    expect(logged.mock.calls.flat().join("\n")).toContain(
+      "HealthProbeStuckError"
+    );
+
+    // Once a stuck probe settles, checks probe again and recover.
+    await vi.advanceTimersByTimeAsync(0);
+    releases[0]();
+    await vi.advanceTimersByTimeAsync(0);
+    queryBehaviour = async () => [{ ok: 1 }];
+    expect((await GET()).status).toBe(200);
+    expect(transaction).toHaveBeenCalledTimes(3);
+  });
+
   it("returns 503 when the database rejects, then probes afresh", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     queryBehaviour = async () => {
