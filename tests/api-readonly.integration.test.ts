@@ -1,4 +1,5 @@
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
+import { taskDetailSelect } from "@/features/tasks/service";
 import { prisma } from "@/lib/prisma";
 import { GET as listTasks } from "@/app/api/v1/tasks/route";
 import { GET as getTask } from "@/app/api/v1/tasks/[id]/route";
@@ -152,17 +153,53 @@ describe("read-only API expansion against PostgreSQL", () => {
     ).json();
     expect(searched.data).toHaveLength(1);
 
+    await prisma.note.create({
+      data: {
+        title: "Private linked note",
+        body: "secret body",
+        linkedTaskId: inProject.id
+      }
+    });
     const detail = await getTask(
       get(`/api/v1/tasks/${inProject.id}`),
       params(inProject.id)
     );
     const body = await detail.json();
+    // The detail query selects only returned columns and never loads notes.
+    expect(Object.keys(taskDetailSelect)).not.toContain("notes");
+    expect(taskDetailSelect.project.select).toEqual({
+      id: true,
+      title: true,
+      status: true
+    });
+    expect(JSON.stringify(body)).not.toMatch(/Private linked note|secret/);
+    // Backward-compatible shape: the same keys as before the projection change.
+    expect(Object.keys(body.data).sort()).toEqual(
+      [
+        "completedAt",
+        "createdAt",
+        "description",
+        "dueDate",
+        "id",
+        "priority",
+        "project",
+        "projectId",
+        "startDate",
+        "status",
+        "tags",
+        "title",
+        "updatedAt"
+      ].sort()
+    );
     expect(body.data).toMatchObject({
       id: inProject.id,
       project: { id: project.id, title: "Thesis", status: "active" }
     });
     expect(body.data.createdAt).toMatch(/Z$/);
     expect(body.data).not.toHaveProperty("notes");
+    expect(Object.keys(taskDetailSelect).sort()).toEqual(
+      Object.keys(body.data).sort()
+    );
 
     const missing = await getTask(
       get("/api/v1/tasks/missing-id"),

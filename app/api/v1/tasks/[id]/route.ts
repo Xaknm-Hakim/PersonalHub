@@ -7,7 +7,7 @@ import {
   requireApi
 } from "@/lib/http";
 import {
-  taskById,
+  taskDetailById,
   taskDetailDto,
   taskDto,
   updateTask
@@ -20,7 +20,7 @@ export async function GET(
     await requireApi(request, "read");
     const id = (await params).id;
     assertValidId(id);
-    const task = await taskById(id);
+    const task = await taskDetailById(id);
     return task ? ok(taskDetailDto(task)) : notFound("Task");
   } catch (error) {
     return apiError(error);

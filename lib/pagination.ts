@@ -19,9 +19,11 @@ export const maximumPageSize = 100;
  *   across all pages (10,000 for tasks and projects, 1,000 for activity).
  * - A page never extends past that depth; the final page is shortened.
  * - `nextCursor` is null when there are no more items or the depth is reached.
- * - A cursor pointing at or beyond the endpoint's depth, or one that was not
- *   issued by the API, is rejected with 422 VALIDATION_ERROR; it never
- *   silently returns an empty page.
+ * - A cursor is accepted only in the exact canonical form the API issues and
+ *   only for an offset inside the endpoint's depth. Anything else is rejected
+ *   with 422 VALIDATION_ERROR; it never silently returns an empty page.
+ * - Cursors are not bound to an endpoint or filter set: a well-formed cursor
+ *   from another list is accepted as a plain offset.
  */
 export const listMaximumDepth = 10_000;
 export const activityMaximumDepth = 1_000;
@@ -34,21 +36,33 @@ export function encodeCursor(offset: number) {
   return cursorPrefix + Buffer.from(String(offset)).toString("base64url");
 }
 
+/**
+ * Accepts only the exact strings `encodeCursor` produces for offsets the API
+ * can issue (1 up to, but excluding, the endpoint's depth). Base64URL
+ * decoding in Node is lenient (it ignores padding, stray characters, and
+ * non-zero trailing bits), so after decoding the cursor is re-encoded and must
+ * match byte for byte. Padded, re-encoded, whitespace-laden, or otherwise
+ * noncanonical variants are rejected.
+ */
 export function decodeCursor(
   cursor: string | undefined,
   maximumDepth = listMaximumDepth
 ) {
   if (cursor === undefined) return 0;
-  if (!cursor.startsWith(cursorPrefix) || cursor.length > 32)
+  if (
+    !cursor.startsWith(cursorPrefix) ||
+    cursor.length > 32 ||
+    !/^[A-Za-z0-9_-]+$/.test(cursor.slice(cursorPrefix.length))
+  )
     throw invalidCursor();
   const decoded = Buffer.from(
     cursor.slice(cursorPrefix.length),
     "base64url"
-  ).toString();
-  if (!/^(0|[1-9]\d{0,4})$/.test(decoded)) throw invalidCursor();
+  ).toString("latin1");
+  if (!/^[1-9]\d{0,4}$/.test(decoded)) throw invalidCursor();
   const offset = Number(decoded);
-  // Offset 0 is the first page; any later page must start inside the depth.
-  if (offset !== 0 && offset >= maximumDepth) throw invalidCursor();
+  if (offset >= maximumDepth || encodeCursor(offset) !== cursor)
+    throw invalidCursor();
   return offset;
 }
 

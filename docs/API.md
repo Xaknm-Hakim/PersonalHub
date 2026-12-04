@@ -130,7 +130,8 @@ Unknown properties are rejected. Capture intentionally does not require a projec
 - `cursor` is the opaque `page.nextCursor` from the previous response. Do not construct or modify it.
 - Each endpoint has a **maximum depth**, the number of items reachable across all pages: **10,000** for tasks and projects, **1,000** for activity. A page never extends past it, so the final page can be shorter than `limit`.
 - `page.nextCursor` is `null` when there are no more items **or** the maximum depth has been reached. To see older activity, narrow the request with `since` or `entity` instead of paging further.
-- A cursor the API did not issue, or one pointing at or beyond the endpoint's maximum depth, returns `422 VALIDATION_ERROR` with `fields.cursor`. Requests are never answered with a silently empty page.
+- A cursor is accepted only in the exact form the API issues: `o1.` followed by unpadded Base64URL of a positive whole number with no leading zeros, re-encoding to the identical string. Padded, re-encoded, whitespace-containing, standard-Base64, or otherwise noncanonical variants, a cursor for offset 0, and a cursor at or beyond the endpoint's maximum depth all return `422 VALIDATION_ERROR` with `fields.cursor`. Requests are never answered with a silently empty page.
+- Cursors are not tied to an endpoint or to the filters of the request that issued them. A well-formed cursor reused with different filters is treated as a plain position. Keep the filters unchanged while paging.
 - Pages are offset-based: a record created or deleted between requests can shift items by one position.
 
 ```json

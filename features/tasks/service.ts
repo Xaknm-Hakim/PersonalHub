@@ -227,6 +227,32 @@ export async function findTasksPage(
     take: limit + 1
   });
 }
+/**
+ * API task detail projection: only the columns and relations `taskDetailDto`
+ * returns. Linked notes are never loaded, and the project relation is limited
+ * to id, title, and status.
+ */
+export const taskDetailSelect = {
+  id: true,
+  title: true,
+  description: true,
+  status: true,
+  priority: true,
+  startDate: true,
+  dueDate: true,
+  completedAt: true,
+  projectId: true,
+  createdAt: true,
+  updatedAt: true,
+  tags: { select: { id: true, name: true, color: true } },
+  project: { select: { id: true, title: true, status: true } }
+} satisfies Prisma.TaskSelect;
+export async function taskDetailById(idValue: string) {
+  return prisma.task.findUnique({
+    where: { id: parse(id, idValue) },
+    select: taskDetailSelect
+  });
+}
 export async function taskById(idValue: string) {
   return prisma.task.findUnique({
     where: { id: parse(id, idValue) },

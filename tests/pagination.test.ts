@@ -12,7 +12,7 @@ import { ValidationError } from "@/lib/domain/dates";
 describe("opaque pagination cursors", () => {
   it("round-trips offsets inside the depth and treats no cursor as page one", () => {
     expect(decodeCursor(undefined)).toBe(0);
-    for (const offset of [0, 1, 50, listMaximumDepth - 1])
+    for (const offset of [1, 50, listMaximumDepth - 1])
       expect(decodeCursor(encodeCursor(offset))).toBe(offset);
     expect(
       decodeCursor(encodeCursor(activityMaximumDepth - 1), activityMaximumDepth)
@@ -31,11 +31,45 @@ describe("opaque pagination cursors", () => {
       `o1.${"A".repeat(40)}`
     ])
       expect(() => decodeCursor(cursor), cursor).toThrow(ValidationError);
+    // Never issued: the first page has no cursor.
+    expect(() => decodeCursor(encodeCursor(0))).toThrow(ValidationError);
     // The same contract applies to the shallower activity depth.
     for (const offset of [activityMaximumDepth, 5_000, listMaximumDepth - 1])
       expect(() =>
         decodeCursor(encodeCursor(offset), activityMaximumDepth)
       ).toThrow(ValidationError);
+  });
+});
+
+describe("canonical cursor encoding", () => {
+  it("rejects every noncanonical Base64URL variant of a valid cursor", () => {
+    const canonical = encodeCursor(25);
+    expect(canonical).toBe("o1.MjU");
+    expect(decodeCursor(canonical)).toBe(25);
+    for (const variant of [
+      "o1.MjV", // same bytes, non-zero trailing bits
+      "o1.MjW",
+      "o1.MjU=", // padding
+      "o1.MjU==",
+      "o1.Mj U", // whitespace Node would skip
+      "o1.Mj+U", // standard Base64 alphabet
+      "o1.Mj/U",
+      "o1.Mj.U",
+      "O1.MjU", // prefix case
+      `o1.${Buffer.from("025").toString("base64url")}`, // leading zero
+      `o1.${Buffer.from("+25").toString("base64url")}`,
+      `o1.${Buffer.from(" 25").toString("base64url")}`,
+      `o1.${Buffer.from("25 ").toString("base64url")}`,
+      `o1.${Buffer.from("２５").toString("base64url")}` // full-width digits
+    ])
+      expect(() => decodeCursor(variant), variant).toThrow(ValidationError);
+  });
+
+  it("accepts exactly the cursors the API issues for every offset", () => {
+    for (let offset = 1; offset < activityMaximumDepth; offset++)
+      expect(decodeCursor(encodeCursor(offset), activityMaximumDepth)).toBe(
+        offset
+      );
   });
 });
 
