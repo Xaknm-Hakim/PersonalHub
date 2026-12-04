@@ -112,4 +112,4 @@ cd infra/ansible
 python3 -m unittest discover -s tests -v
 ```
 
-They need `jinja2` and `PyYAML`, which `ansible-core` from `requirements.txt` installs. The tests cover the disk-capacity preflight, sanitized failure categories, stage reporting, the deployment workflow's safe-field allowlist, and the image-retention rules described in `docs/PRODUCTION.md`. These tests are not yet part of the `CI` workflow.
+They need `jinja2` and `PyYAML`. Install them from the hash-pinned `tests/requirements.txt` (`pip install --require-hashes -r tests/requirements.txt` in a virtual environment), or use the ones `ansible-core` from `requirements.txt` brings in. The tests cover the disk-capacity preflight, sanitized failure categories, stage reporting, the deployment workflow's safe-field allowlist, and the image-retention rules described in `docs/PRODUCTION.md`. The `Infrastructure helper tests` job in the `CI` workflow runs them on every pull request and push to `main`, so a failure blocks automatic release.

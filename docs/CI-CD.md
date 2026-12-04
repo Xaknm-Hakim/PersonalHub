@@ -19,7 +19,9 @@ Every referenced GitHub Action is pinned to an immutable upstream commit SHA. Th
 - every pull request;
 - every push to `main`.
 
-It has only `contents: read` permission and does not request an OIDC token or access AWS. The Ubuntu runner uses Node.js 22 and the locked npm dependency graph. The gates are:
+It has only `contents: read` permission and does not request an OIDC token or access AWS. It has two jobs, and both must pass for the CI run to succeed. Automatic production release requires a successful CI run, so a failure in either job blocks release.
+
+The `Application gates` job uses Node.js 22 and the locked npm dependency graph. Its gates are:
 
 1. `npm ci`;
 2. unit tests;
@@ -32,6 +34,8 @@ It has only `contents: read` permission and does not request an OIDC token or ac
 9. reviewed Chromium installation;
 10. disposable production browser tests;
 11. `git diff --check`.
+
+The `Infrastructure helper tests` job runs the offline unit tests in `infra/ansible/tests` (deployment helper transaction, disk-capacity preflight, sanitized failure reporting, image retention, the deployment workflow's safe-field allowlist, and production Compose network isolation). It installs Jinja2 and PyYAML into a throwaway virtual environment from the hash-pinned `infra/ansible/tests/requirements.txt` (wheels only) and never contacts AWS, Docker, or the host. Neither job has a path filter, so both checks report on every pull request and can be marked as required checks under branch protection.
 
 The integration and browser harnesses create isolated PostgreSQL 16 containers with generated test-only credentials and remove their containers and volumes afterward. They never retrieve production configuration.
 
