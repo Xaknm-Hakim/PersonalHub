@@ -1,4 +1,4 @@
-import { apiError, assertValidId, ok, requireApi } from "@/lib/http";
+import { apiError, assertValidId, notFound, ok, requireApi } from "@/lib/http";
 import { completeTask, taskDto } from "@/features/tasks/service";
 export async function POST(
   request: Request,
@@ -9,12 +9,7 @@ export async function POST(
     const id = (await params).id;
     assertValidId(id);
     const task = await completeTask(id);
-    return task
-      ? ok(taskDto(task))
-      : Response.json(
-          { error: { code: "NOT_FOUND", message: "Task was not found." } },
-          { status: 404 }
-        );
+    return task ? ok(taskDto(task)) : notFound("Task");
   } catch (error) {
     return apiError(error);
   }
