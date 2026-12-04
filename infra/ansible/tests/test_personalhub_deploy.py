@@ -23,10 +23,24 @@ def load_deploy_module():
 
 
 class FakeOperations:
-    def __init__(self, module, *, fail_health: bool = False, fail_migration: bool = False):
+    def __init__(
+        self,
+        module,
+        *,
+        fail_health: bool = False,
+        fail_migration: bool = False,
+        fail_disk: bool = False,
+        fail_pull: str | None = None,
+        fail_record: bool = False,
+        fail_cleanup: bool = False,
+    ):
         self.module = module
         self.fail_health = fail_health
         self.fail_migration = fail_migration
+        self.fail_disk = fail_disk
+        self.fail_pull = fail_pull
+        self.fail_record = fail_record
+        self.fail_cleanup = fail_cleanup
         self.events: list[str] = []
         self.previous = module.Release(
             sha="a" * 40,
@@ -45,8 +59,15 @@ class FakeOperations:
         self.events.append(f"verify:{sha}")
         return self.candidate
 
+    def ensure_disk_capacity(self, candidate):
+        self.events.append("disk")
+        if self.fail_disk:
+            raise self.module.DeploymentError("disk-capacity", detail="no-space")
+
     def pull_candidate(self, candidate):
         self.events.append("pull")
+        if self.fail_pull is not None:
+            raise self.module.DeploymentError("candidate-pull", detail=self.fail_pull)
 
     def create_backup(self):
         self.events.append("backup")
@@ -70,6 +91,17 @@ class FakeOperations:
 
     def verify_rollback_health(self):
         self.events.append("rollback-health")
+
+    def record_retained_releases(self, current, previous):
+        self.events.append(f"record:{current.sha}:{previous.sha}")
+        if self.fail_record:
+            raise self.module.DeploymentError("retention-record")
+
+    def cleanup_obsolete_images(self, current, previous):
+        self.events.append(f"cleanup:{current.sha}:{previous.sha}")
+        if self.fail_cleanup:
+            raise self.module.DeploymentError("image-cleanup")
+        return self.module.CleanupReport("PASS", removed=1, retained=2)
 
 
 class DeploymentHelperTests(unittest.TestCase):
@@ -109,7 +141,7 @@ class DeploymentHelperTests(unittest.TestCase):
         self.assertEqual(caught.exception.rollback, "NOT_REQUIRED")
         self.assertEqual(
             operations.events,
-            ["preflight", "verify:" + "b" * 40, "pull", "backup", "migrate"],
+            ["preflight", "verify:" + "b" * 40, "disk", "pull", "backup", "migrate"],
         )
 
     def test_failed_post_switch_health_restores_previous_release_and_app(self):
@@ -123,6 +155,7 @@ class DeploymentHelperTests(unittest.TestCase):
             [
                 "preflight",
                 "verify:" + "b" * 40,
+                "disk",
                 "pull",
                 "backup",
                 "migrate",
@@ -144,6 +177,12 @@ class DeploymentHelperTests(unittest.TestCase):
         self.assertEqual(result.rollback, "NOT_REQUIRED")
         self.assertLess(operations.events.index("backup"), operations.events.index("migrate"))
         self.assertLess(operations.events.index("migrate"), operations.events.index("write:" + "b" * 40))
+        self.assertLess(operations.events.index("disk"), operations.events.index("pull"))
+        self.assertEqual(
+            operations.events[-2:],
+            ["record:" + "b" * 40 + ":" + "a" * 40, "cleanup:" + "b" * 40 + ":" + "a" * 40],
+        )
+        self.assertEqual(result.image_cleanup, "PASS")
 
     def test_runtime_switch_force_recreates_only_the_application(self):
         class RecordingRunner:

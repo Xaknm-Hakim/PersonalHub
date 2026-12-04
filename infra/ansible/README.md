@@ -102,3 +102,14 @@ sudo systemctl show personalhub-postgres-backup.service \
 ```
 
 Restore rehearsals are operator-run disposable procedures, not Ansible convergence tasks. See `docs/PRODUCTION.md` and `docs/PRODUCTION-RESTORE-REHEARSAL-2026-09-26.md`.
+
+## Helper regression tests
+
+The deployment helper template and Compose topology have offline unit tests. They load the templates directly and never contact AWS, Docker, or the host:
+
+```text
+cd infra/ansible
+python3 -m unittest discover -s tests -v
+```
+
+They need `jinja2` and `PyYAML`, which `ansible-core` from `requirements.txt` installs. The tests cover the disk-capacity preflight, sanitized failure categories, stage reporting, the deployment workflow's safe-field allowlist, and the image-retention rules described in `docs/PRODUCTION.md`. These tests are not yet part of the `CI` workflow.

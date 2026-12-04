@@ -111,18 +111,21 @@ A successful standalone manual publication only creates a candidate artifact. In
 
 Automatic calls additionally read the current GitHub `main` ref immediately before `ssm:SendCommand`. If it differs from the release SHA, the workflow reports `SUPERSEDED`, does not invoke production, and succeeds because production did not fail. Manual calls intentionally omit this current-head condition so an operator can redeploy or roll back to a reviewed immutable main-history artifact.
 
-The workflow assumes only the deploy role and invokes the fixed custom SSM document. It cannot send arbitrary shell content. It polls the command with a bounded timeout and exposes only safe release, digest, backup, migration, health, and rollback status fields.
+The workflow assumes only the deploy role and invokes the fixed custom SSM document. It cannot send arbitrary shell content. It polls the command with a bounded timeout and exposes only safe release, digest, disk-capacity, backup, migration, health, rollback, and image-cleanup status fields. On failure it surfaces only allowlisted `key=value` lines with a restricted character set and writes the host-reported `failed-stage` to the job summary, because the GitHub step that fails is always "Wait for bounded deployment completion" whatever stage failed on the host.
 
 The host helper serializes deployments with a non-blocking lock and then:
 
 1. validates the exact SHA and fixed ECR repository;
 2. verifies the current app, PostgreSQL, cloudflared, internal health, and public health;
-3. resolves the candidate index digest and ARM64 manifest, pulls by immutable digest, and checks source/revision labels;
-4. requires a new successful `personalhub-postgres-backup.service` run and records its S3 object;
-5. runs only `prisma migrate deploy` in the candidate image;
-6. atomically writes the exact candidate reference to `/etc/personalhub/release.env`;
-7. force-recreates only the app service;
-8. verifies bounded internal/public health and confirms PostgreSQL and cloudflared container identities did not change.
+3. resolves the candidate index digest and ARM64 manifest;
+4. checks free space on the Docker image filesystems against the candidate's size and fails with `failed-stage=disk-capacity` before pulling if it is insufficient;
+5. pulls by immutable digest with a bounded timeout, checks source/revision labels, and requires a post-pull reserve for the backup and migration;
+6. requires a new successful `personalhub-postgres-backup.service` run and records its S3 object;
+7. runs only `prisma migrate deploy` in the candidate image;
+8. atomically writes the exact candidate reference to `/etc/personalhub/release.env`;
+9. force-recreates only the app service;
+10. verifies bounded internal/public health and confirms PostgreSQL and cloudflared container identities did not change;
+11. after success only, records the previous release in `/etc/personalhub/previous-release.env` and removes obsolete PersonalHub application images (best effort; see `docs/PRODUCTION.md`).
 
 If post-switch application health fails, the helper atomically restores the prior immutable release, recreates only the app, and reports whether application rollback recovered health. It never automatically restores PostgreSQL. A migration may not be backward compatible with the previous application; if rollback health fails, the database remains untouched, the pre-deployment S3 backup remains the recovery anchor, and an operator must perform a separately reviewed recovery.
 

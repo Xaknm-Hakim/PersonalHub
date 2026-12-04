@@ -314,9 +314,26 @@ jobs:
 
           if [ "$status" != Success ]; then
             printf 'deployment-status=%s\n' "$status" >&2
-            safe_failure_fields='^(target-sha|backup-object|migration-result|'
+            # Only fixed host-helper fields with a restricted character set are
+            # surfaced; raw Docker, AWS, or migration output is never echoed.
+            safe_failure_fields='^(target-sha|failed-stage|failure-detail|disk-free-bytes|'
+            safe_failure_fields+='disk-required-bytes|release-switch|backup-object|migration-result|'
             safe_failure_fields+='app-health|application-rollback|deployment-result)='
-            grep -E "$safe_failure_fields" /tmp/personalhub-deploy.stderr >&2 || true
+            safe_failure_fields+='[A-Za-z0-9:/._= -]{0,200}$'
+            grep -E "$safe_failure_fields" /tmp/personalhub-deploy.stderr \
+              > /tmp/personalhub-deploy.failure || true
+            cat /tmp/personalhub-deploy.failure >&2
+            failed_stage=$(sed -n 's/^failed-stage=\([a-z0-9-]*\)$/\1/p' \
+              /tmp/personalhub-deploy.failure | head -n 1)
+            {
+              printf '### Production deployment failed\n\n'
+              printf -- '- Source SHA: `%s`\n' "$DEPLOY_SHA"
+              printf -- '- SSM status: `%s`\n' "$status"
+              printf -- '- Host stage: `%s`\n' "${failed_stage:-unreported}"
+              while IFS= read -r line; do
+                printf -- '- `%s`\n' "$line"
+              done < /tmp/personalhub-deploy.failure
+            } >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
 
@@ -324,6 +341,9 @@ jobs:
           grep -Fx "final-deployed-sha=$DEPLOY_SHA" /tmp/personalhub-deploy.stdout >/dev/null
           safe_success_fields='^(target-sha|previous-sha|candidate-digest|backup-object|'
           safe_success_fields+='migration-result|app-health|application-rollback|final-deployed-sha|'
+          safe_success_fields+='disk-free-bytes|disk-required-bytes|retained-previous-sha|'
+          safe_success_fields+='image-cleanup|image-cleanup-removed|image-cleanup-retained|'
+          safe_success_fields+='image-cleanup-skipped|image-cleanup-reclaimed-bytes|'
           safe_success_fields+='deployment-duration-seconds|deployment-result)='
           grep -E "$safe_success_fields" /tmp/personalhub-deploy.stdout
           printf 'deployment-status=Success\n'
@@ -351,6 +371,6 @@ jobs:
             printf -- '- ARM64 manifest: `%s`\n' "$ARM64_DIGEST"
             while IFS= read -r line; do
               printf -- '- %s\n' "$line"
-            done < <(grep -E '^(backup-object|migration-result|app-health|application-rollback|final-deployed-sha|deployment-result)=' \
+            done < <(grep -E '^(backup-object|migration-result|app-health|application-rollback|image-cleanup|final-deployed-sha|deployment-result)=' \
               /tmp/personalhub-deploy.stdout)
           } >> "$GITHUB_STEP_SUMMARY"

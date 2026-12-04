@@ -51,9 +51,49 @@ Ansible installs `/usr/local/sbin/personalhub-deploy` as a root-owned mode-0750 
 
 For each automatic or manually authorized deployment it verifies the existing runtime, resolves and pulls the candidate by its immutable ECR digest, runs and verifies `personalhub-postgres-backup.service`, executes only `prisma migrate deploy`, atomically changes `/etc/personalhub/release.env`, and force-recreates only `app`. PostgreSQL, cloudflared, their networks, and `personalhub-production-postgres-data` are not recreated. Internal and public health checks use a bounded timeout.
 
+Before pulling, the helper checks free space on the Docker image filesystems and, after a successful release, removes obsolete application images while keeping the current and previous releases. See [Disk capacity and image retention](#disk-capacity-and-image-retention).
+
 After a failed post-switch health gate, the helper restores the previous release file atomically, recreates only the previous app image, and reports application rollback health. It never automatically restores PostgreSQL. Database rollback is a separate destructive recovery operation requiring explicit review; the newly created S3 dump is its recovery anchor. A schema migration can make application-image rollback incompatible, in which case rollback health is reported as failed and production requires operator intervention.
 
 GitHub reaches this helper only through the Terraform-managed `personalhub-production-deploy` SSM document. The document validates `DeploySha` and has a fixed command; the GitHub deploy role cannot open a session or submit arbitrary shell commands. Automatic releases first require exact-SHA CI, publication, provenance/SBOM verification, a completed zero-Critical scan, and a current-main check. The same manual deployment workflow remains available for reviewed immutable redeployment or application rollback.
+
+## Disk capacity and image retention
+
+The October 2026 automatic release of `019d00f` failed while pulling the candidate image because the root volume was out of space (about 1.2 GB free in December 2026); production stayed on `6a221da`. Nothing in the deployment path removed superseded application images, so every pulled release stayed on the host. The helper now handles both sides of this.
+
+**Preflight.** After verifying the candidate in ECR and before pulling it, the helper sums the compressed `linux/arm64` layer sizes from the ECR manifest and requires `max(3 × compressed size + 1 GiB, 2 GiB)` free on every image-storage filesystem it finds (`/var/lib/docker`, `/var/lib/containerd`, and Docker's reported root). The estimate ignores layers shared with images already on the host, so it is deliberately pessimistic. After the pull it requires at least 1 GiB to remain for the pre-migration PostgreSQL dump, the one-off migration container, and logs. Either failure stops the deployment before the backup, migration, or release switch, so the previous release keeps serving.
+
+**Failure fields.** On failure the helper prints only these fixed fields to stderr; raw Docker, AWS, and migration output is never printed:
+
+| Field                                                                            | Meaning                                                                                                                                       |
+| -------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `failed-stage`                                                                   | Exact helper stage, for example `disk-capacity`, `candidate-pull`, `backup`, `migration`, `post-switch-health`                                |
+| `failure-detail`                                                                 | Optional fixed category: `no-space`, `timeout`, `rate-limited`, `registry-auth`, `not-found`, `docker-daemon`, `network`, `launch`, `unknown` |
+| `disk-free-bytes`, `disk-required-bytes`                                         | Last measured free space and the preflight requirement, when the check ran                                                                    |
+| `release-switch`                                                                 | `NOT_ATTEMPTED` (previous release untouched) or `ATTEMPTED` (rollback ran)                                                                    |
+| `app-health`                                                                     | `NOT_SWITCHED` when the candidate was never selected, `FAIL` after a failed switch                                                            |
+| `backup-object`, `migration-result`, `application-rollback`, `deployment-result` | Unchanged from earlier releases                                                                                                               |
+
+Before this change, a pull failure was reported as `app-health=FAIL stage=candidate-pull`, which read as an application outage even though the previous release was still serving.
+
+**Retention.** After a successful, healthy release, the helper writes the previous release reference to `/etc/personalhub/previous-release.env` and then removes obsolete images. Exactly these rules apply:
+
+- only images in the fixed PersonalHub ECR repository whose every tag is a full 40-character SHA and every digest reference is in that repository are eligible;
+- the current release and the previous release (the rollback target) are always kept;
+- any image used by a container, running or stopped, is kept;
+- removal is `docker image rm <image-id>` without `--force`; Docker refuses anything still referenced;
+- PostgreSQL and cloudflared images, containers, volumes, networks, and build cache are never touched, and `docker system prune` / `docker image prune` are never run;
+- cleanup never fails or rolls back a release. It reports `image-cleanup=PASS|PARTIAL|FAIL|SKIPPED_*` plus counts and reclaimed bytes. A failed deployment never cleans anything.
+
+**Manual cleanup.** The first deployment after this helper is installed may fail its preflight because existing images already fill the disk. An operator with an approved SSM session can preview and then apply the same retention rules. The SSM deployment document can never reach this mode because it only passes a validated SHA.
+
+```text
+sudo /usr/local/sbin/personalhub-deploy --prune-obsolete-images          # dry run
+sudo /usr/local/sbin/personalhub-deploy --prune-obsolete-images --apply
+df -h / /var/lib/docker
+```
+
+Without a recorded previous release, the newest other full-SHA application image (by image creation time) is kept as the rollback target and reported as `retained-previous-source=NEWEST_OTHER`. Check `retained-previous-sha` before applying. If the dry run reclaims too little, investigate before freeing more space by other means: check `docker system df`, container logs under `/var/lib/docker/containers`, the journal, and the backup workspace. Growing the volume through `root_volume_size_gib` in Terraform is the durable fix and needs a separate reviewed apply.
 
 ## Private verification
 

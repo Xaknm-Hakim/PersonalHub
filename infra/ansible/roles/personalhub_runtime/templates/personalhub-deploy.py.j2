@@ -28,6 +28,7 @@ IMAGE_REPOSITORY = f"{ECR_REGISTRY}/{ECR_REPOSITORY}"
 EXPECTED_SOURCE = "https://github.com/Xaknm-Hakim/PersonalHub"
 RELEASE_ENV = Path("{{ personalhub_config_root }}/release.env")
 RUNTIME_ENV = Path("{{ personalhub_config_root }}/runtime.env")
+PREVIOUS_RELEASE_ENV = Path("{{ personalhub_config_root }}/previous-release.env")
 COMPOSE_FILE = Path("{{ personalhub_root }}/compose/compose.production.yml")
 LOCK_FILE = Path("/run/lock/personalhub-deploy.lock")
 BACKUP_SERVICE = "personalhub-postgres-backup.service"
@@ -41,6 +42,55 @@ CONTAINER_ID_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 PUBLIC_HEALTH_URL = "https://personalhub.studexhub.com/api/health"
 HEALTH_TIMEOUT_SECONDS = 180
 HEALTH_POLL_SECONDS = 5
+IMAGE_ID_PATTERN = re.compile(r"^sha256:[0-9a-f]{64}$")
+PULL_TIMEOUT_SECONDS = 1200
+CLEANUP_COMMAND_TIMEOUT_SECONDS = 120
+
+# Disk capacity policy. Image size is estimated from the candidate's compressed
+# linux/arm64 layers, which are both downloaded and extracted by Docker, so the
+# estimate deliberately ignores layer sharing with images already on the host.
+GIB = 1024 * 1024 * 1024
+DISK_EXPANSION_FACTOR = 3
+DISK_HEADROOM_BYTES = 1 * GIB
+DISK_MINIMUM_FREE_BYTES = 2 * GIB
+# Free space that must remain after the pull for the pre-migration PostgreSQL
+# dump, the one-off migration container, and container logs.
+POST_PULL_RESERVE_BYTES = 1 * GIB
+DISK_PATHS = (Path("/var/lib/docker"), Path("/var/lib/containerd"))
+
+# Fixed, non-secret categories for command failures. Raw command output is never
+# printed because registry and AWS errors can include account-specific details.
+FAILURE_CATEGORIES = (
+    ("no-space", ("no space left on device", "disk quota exceeded")),
+    ("timeout", ("i/o timeout", "tls handshake timeout", "context deadline exceeded", "timed out", "timeout")),
+    ("rate-limited", ("toomanyrequests", "too many requests", "rate exceeded", "throttl")),
+    (
+        "registry-auth",
+        (
+            "no basic auth credentials",
+            "unauthorized",
+            "authentication required",
+            "authorization token has expired",
+            "accessdenied",
+            "denied:",
+        ),
+    ),
+    ("not-found", ("manifest unknown", "not found", "repositorynotfound", "imagenotfound")),
+    ("docker-daemon", ("cannot connect to the docker daemon", "is the docker daemon running")),
+    (
+        "network",
+        (
+            "connection refused",
+            "connection reset",
+            "no such host",
+            "temporary failure in name resolution",
+            "network is unreachable",
+            "unexpected eof",
+            "could not connect to the endpoint",
+        ),
+    ),
+)
+FAILURE_DETAILS = frozenset(name for name, _ in FAILURE_CATEGORIES) | {"unknown", "launch"}
 
 
 class Release(NamedTuple):
@@ -58,20 +108,45 @@ class DeploymentResult(NamedTuple):
     backup_object: str
     migration: str
     rollback: str
+    image_cleanup: str = "NOT_RUN"
+
+
+class DiskCapacity(NamedTuple):
+    free_bytes: int
+    required_bytes: int
+
+
+class CleanupReport(NamedTuple):
+    status: str
+    removed: int = 0
+    retained: int = 0
+    skipped: int = 0
+    reclaimed_bytes: int = 0
 
 
 class DeploymentError(Exception):
     """Expected deployment failure with safe, non-secret status fields."""
 
-    def __init__(self, stage: str, rollback: str = "NOT_REQUIRED") -> None:
+    def __init__(
+        self,
+        stage: str,
+        rollback: str = "NOT_REQUIRED",
+        detail: str | None = None,
+        *,
+        switch_attempted: bool = False,
+    ) -> None:
         super().__init__(stage)
         self.stage = stage
         self.rollback = rollback
+        self.detail = detail if detail in FAILURE_DETAILS else None
+        # True only once the transaction began replacing the running release.
+        self.switch_attempted = switch_attempted
 
 
 class Operations(Protocol):
     def preflight(self) -> Release: ...
     def verify_candidate(self, sha: str) -> Release: ...
+    def ensure_disk_capacity(self, candidate: Release) -> None: ...
     def pull_candidate(self, candidate: Release) -> None: ...
     def create_backup(self) -> str: ...
     def migrate(self, candidate: Release) -> None: ...
@@ -79,6 +154,8 @@ class Operations(Protocol):
     def recreate_app(self) -> None: ...
     def verify_post_switch(self) -> None: ...
     def verify_rollback_health(self) -> None: ...
+    def record_retained_releases(self, current: Release, previous: Release) -> None: ...
+    def cleanup_obsolete_images(self, current: Release, previous: Release | None) -> CleanupReport: ...
 
 
 def validate_sha(value: str) -> str:
@@ -98,6 +175,78 @@ def parse_release_reference(value: str) -> Release:
     return Release(match.group(1), match.group(2))
 
 
+def classify_failure(output: bytes | str | None) -> str:
+    """Map command output to a fixed category without exposing the output."""
+    if isinstance(output, bytes):
+        text = output.decode("utf-8", errors="replace")
+    else:
+        text = output or ""
+    lowered = text.lower()
+    for name, needles in FAILURE_CATEGORIES:
+        if any(needle in lowered for needle in needles):
+            return name
+    return "unknown"
+
+
+def required_free_bytes(compressed_layer_bytes: int) -> int:
+    if compressed_layer_bytes <= 0:
+        raise DeploymentError("disk-capacity-estimate")
+    estimate = compressed_layer_bytes * DISK_EXPANSION_FACTOR + DISK_HEADROOM_BYTES
+    return max(estimate, DISK_MINIMUM_FREE_BYTES)
+
+
+def select_obsolete_images(
+    images: list[dict[str, object]],
+    keep_ids: set[str],
+    in_use_ids: set[str],
+) -> tuple[list[dict[str, object]], int]:
+    """Return removable application images and the number deliberately skipped.
+
+    Only images whose every reference is a full-SHA tag or digest in the fixed
+    PersonalHub repository are eligible. Retained releases, images used by any
+    container (running or stopped), and anything unrecognised are kept.
+    """
+    removable: list[dict[str, object]] = []
+    skipped = 0
+    tag_pattern = re.compile(re.escape(IMAGE_REPOSITORY) + r":[0-9a-f]{40}")
+    digest_pattern = re.compile(re.escape(IMAGE_REPOSITORY) + r"@sha256:[0-9a-f]{64}")
+    for image in images:
+        identifier = image.get("Id")
+        if not isinstance(identifier, str) or not IMAGE_ID_PATTERN.fullmatch(identifier):
+            skipped += 1
+            continue
+        if identifier in keep_ids or identifier in in_use_ids:
+            continue
+        tags = image.get("RepoTags") or []
+        digests = image.get("RepoDigests") or []
+        if not isinstance(tags, list) or not isinstance(digests, list) or not tags:
+            skipped += 1
+            continue
+        if not all(isinstance(tag, str) and tag_pattern.fullmatch(tag) for tag in tags):
+            skipped += 1
+            continue
+        if not all(isinstance(digest, str) and digest_pattern.fullmatch(digest) for digest in digests):
+            skipped += 1
+            continue
+        removable.append(image)
+    return removable, skipped
+
+
+def release_from_image(image: dict[str, object]) -> Release | None:
+    """Return the single full-SHA release an inspected image represents."""
+    tags = image.get("RepoTags") or []
+    digests = image.get("RepoDigests") or []
+    if not isinstance(tags, list) or not isinstance(digests, list) or len(tags) != 1 or len(digests) != 1:
+        return None
+    tag, digest = tags[0], digests[0]
+    if not isinstance(tag, str) or not isinstance(digest, str):
+        return None
+    try:
+        return parse_release_reference(f"{tag}@{digest.partition('@')[2]}")
+    except DeploymentError:
+        return None
+
+
 def deploy_transaction(sha: str, operations: Operations) -> DeploymentResult:
     target_sha = validate_sha(sha)
     previous = operations.preflight()
@@ -105,6 +254,7 @@ def deploy_transaction(sha: str, operations: Operations) -> DeploymentResult:
         raise DeploymentError("already-deployed")
 
     candidate = operations.verify_candidate(target_sha)
+    operations.ensure_disk_capacity(candidate)
     operations.pull_candidate(candidate)
     backup_object = operations.create_backup()
     operations.migrate(candidate)
@@ -121,9 +271,26 @@ def deploy_transaction(sha: str, operations: Operations) -> DeploymentResult:
             operations.verify_rollback_health()
         except DeploymentError:
             rollback = "FAIL"
-        raise DeploymentError(deployment_failure.stage, rollback) from deployment_failure
+        raise DeploymentError(
+            deployment_failure.stage,
+            rollback,
+            deployment_failure.detail,
+            switch_attempted=True,
+        ) from deployment_failure
 
-    return DeploymentResult(previous, candidate, backup_object, "PASS", "NOT_REQUIRED")
+    # The release is live and healthy from here on. Retention bookkeeping and
+    # image cleanup are best effort and can never fail or roll back a release.
+    try:
+        operations.record_retained_releases(candidate, previous)
+    except DeploymentError:
+        cleanup = "SKIPPED_RECORD_FAILED"
+    else:
+        try:
+            cleanup = operations.cleanup_obsolete_images(candidate, previous).status
+        except DeploymentError:
+            cleanup = "FAIL"
+
+    return DeploymentResult(previous, candidate, backup_object, "PASS", "NOT_REQUIRED", cleanup)
 
 
 class CommandRunner:
@@ -134,6 +301,8 @@ class CommandRunner:
         *,
         input_bytes: bytes | None = None,
         check: bool = True,
+        timeout: float | None = None,
+        classify: bool = False,
     ) -> subprocess.CompletedProcess[bytes]:
         try:
             result = subprocess.run(
@@ -142,11 +311,15 @@ class CommandRunner:
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 check=False,
+                timeout=timeout,
             )
+        except subprocess.TimeoutExpired as error:
+            raise DeploymentError(stage, detail="timeout" if classify else None) from error
         except OSError as error:
-            raise DeploymentError(stage) from error
+            raise DeploymentError(stage, detail="launch" if classify else None) from error
         if check and result.returncode != 0:
-            raise DeploymentError(stage)
+            detail = classify_failure(result.stderr + b"\n" + result.stdout) if classify else None
+            raise DeploymentError(stage, detail=detail)
         return result
 
 
@@ -157,6 +330,8 @@ class ProductionOperations:
         self.expected_app_release: Release | None = None
         self.backup_object = "NOT_CREATED"
         self.migration = "NOT_RUN"
+        self.disk_capacity: DiskCapacity | None = None
+        self.cleanup_report: CleanupReport | None = None
 
     def _container(self, service: str, stage: str) -> dict[str, object]:
         result = self.runner.run(
@@ -299,9 +474,114 @@ class ProductionOperations:
             raise DeploymentError("candidate-inspection")
         return Release(sha, digest)
 
+    def _candidate_compressed_bytes(self, candidate: Release) -> int:
+        stage = "disk-capacity-estimate"
+        index = self.runner.run(
+            [
+                AWS,
+                "ecr",
+                "batch-get-image",
+                "--region",
+                REGION,
+                "--repository-name",
+                ECR_REPOSITORY,
+                "--image-ids",
+                f"imageDigest={candidate.digest}",
+                "--accepted-media-types",
+                "application/vnd.oci.image.index.v1+json",
+                "--output",
+                "json",
+            ],
+            stage,
+            classify=True,
+        )
+        try:
+            response = json.loads(index.stdout)
+            if response.get("failures") or len(response["images"]) != 1:
+                raise DeploymentError(stage)
+            manifest = json.loads(response["images"][0]["imageManifest"])
+            arm64 = [
+                descriptor
+                for descriptor in manifest["manifests"]
+                if descriptor.get("platform", {}).get("os") == "linux"
+                and descriptor.get("platform", {}).get("architecture") == "arm64"
+            ]
+        except (KeyError, TypeError, AttributeError, json.JSONDecodeError) as error:
+            raise DeploymentError(stage) from error
+        if len(arm64) != 1:
+            raise DeploymentError(stage)
+        arm_digest = arm64[0].get("digest")
+        if not isinstance(arm_digest, str) or not DIGEST_PATTERN.fullmatch(arm_digest):
+            raise DeploymentError(stage)
+        platform = self.runner.run(
+            [
+                AWS,
+                "ecr",
+                "batch-get-image",
+                "--region",
+                REGION,
+                "--repository-name",
+                ECR_REPOSITORY,
+                "--image-ids",
+                f"imageDigest={arm_digest}",
+                "--accepted-media-types",
+                "application/vnd.oci.image.manifest.v1+json",
+                "--output",
+                "json",
+            ],
+            stage,
+            classify=True,
+        )
+        try:
+            response = json.loads(platform.stdout)
+            if response.get("failures") or len(response["images"]) != 1:
+                raise DeploymentError(stage)
+            layers = json.loads(response["images"][0]["imageManifest"])["layers"]
+            sizes = [layer["size"] for layer in layers]
+        except (KeyError, TypeError, AttributeError, json.JSONDecodeError) as error:
+            raise DeploymentError(stage) from error
+        if not sizes or not all(isinstance(size, int) and size >= 0 for size in sizes):
+            raise DeploymentError(stage)
+        return sum(sizes)
+
+    def _image_storage_paths(self, stage: str) -> list[Path]:
+        paths = [path for path in DISK_PATHS if path.is_dir()]
+        result = self.runner.run([DOCKER, "info", "--format", "json"], stage, classify=True)
+        try:
+            root = json.loads(result.stdout).get("DockerRootDir")
+        except (AttributeError, json.JSONDecodeError) as error:
+            raise DeploymentError(stage) from error
+        if isinstance(root, str) and root.startswith("/") and Path(root).is_dir():
+            paths.append(Path(root))
+        if not paths:
+            raise DeploymentError(stage)
+        return paths
+
+    def _free_bytes(self, stage: str) -> int:
+        free: list[int] = []
+        for path in self._image_storage_paths(stage):
+            try:
+                stats = os.statvfs(path)
+            except OSError as error:
+                raise DeploymentError(stage) from error
+            free.append(stats.f_bavail * stats.f_frsize)
+        return min(free)
+
+    def ensure_disk_capacity(self, candidate: Release) -> None:
+        required = required_free_bytes(self._candidate_compressed_bytes(candidate))
+        free = self._free_bytes("disk-capacity")
+        self.disk_capacity = DiskCapacity(free, required)
+        if free < required:
+            raise DeploymentError("disk-capacity", detail="no-space")
+
     def pull_candidate(self, candidate: Release) -> None:
-        self.runner.run([ECR_LOGIN], "ecr-login")
-        self.runner.run([DOCKER, "pull", candidate.reference], "candidate-pull")
+        self.runner.run([ECR_LOGIN], "ecr-login", classify=True)
+        self.runner.run(
+            [DOCKER, "pull", candidate.reference],
+            "candidate-pull",
+            timeout=PULL_TIMEOUT_SECONDS,
+            classify=True,
+        )
         inspected = self.runner.run(
             [DOCKER, "image", "inspect", candidate.reference],
             "candidate-labels",
@@ -318,6 +598,11 @@ class ProductionOperations:
             raise DeploymentError("candidate-labels")
         if f"{IMAGE_REPOSITORY}@{candidate.digest}" not in repo_digests:
             raise DeploymentError("candidate-digest")
+        free = self._free_bytes("post-pull-disk-capacity")
+        if self.disk_capacity is not None:
+            self.disk_capacity = DiskCapacity(free, self.disk_capacity.required_bytes)
+        if free < POST_PULL_RESERVE_BYTES:
+            raise DeploymentError("post-pull-disk-capacity", detail="no-space")
 
     def create_backup(self) -> str:
         active = self.runner.run(
@@ -363,13 +648,14 @@ class ProductionOperations:
                 "deploy",
             ],
             "migration",
+            classify=True,
         )
         self.migration = "PASS"
 
-    def write_release(self, release: Release) -> None:
-        data = f"PERSONALHUB_IMAGE={release.reference}\n".encode("utf-8")
+    @staticmethod
+    def _atomic_write(target: Path, data: bytes, stage: str) -> None:
         try:
-            descriptor, temporary_name = tempfile.mkstemp(prefix=".release.env.", dir=RELEASE_ENV.parent)
+            descriptor, temporary_name = tempfile.mkstemp(prefix=f".{target.name}.", dir=target.parent)
             temporary = Path(temporary_name)
             try:
                 os.fchmod(descriptor, 0o600)
@@ -377,8 +663,8 @@ class ProductionOperations:
                     output.write(data)
                     output.flush()
                     os.fsync(output.fileno())
-                os.replace(temporary, RELEASE_ENV)
-                directory_fd = os.open(RELEASE_ENV.parent, os.O_RDONLY | os.O_DIRECTORY)
+                os.replace(temporary, target)
+                directory_fd = os.open(target.parent, os.O_RDONLY | os.O_DIRECTORY)
                 try:
                     os.fsync(directory_fd)
                 finally:
@@ -386,7 +672,11 @@ class ProductionOperations:
             finally:
                 temporary.unlink(missing_ok=True)
         except OSError as error:
-            raise DeploymentError("release-write") from error
+            raise DeploymentError(stage) from error
+
+    def write_release(self, release: Release) -> None:
+        data = f"PERSONALHUB_IMAGE={release.reference}\n".encode("utf-8")
+        self._atomic_write(RELEASE_ENV, data, "release-write")
         self.expected_app_release = release
 
     def recreate_app(self) -> None:
@@ -411,18 +701,271 @@ class ProductionOperations:
     def verify_rollback_health(self) -> None:
         self._wait_for_health("rollback-health")
 
+    def record_retained_releases(self, current: Release, previous: Release) -> None:
+        """Remember the previous release so later cleanup keeps it for rollback."""
+        del current  # release.env already records the current release.
+        data = f"PERSONALHUB_PREVIOUS_IMAGE={previous.reference}\n".encode("utf-8")
+        self._atomic_write(PREVIOUS_RELEASE_ENV, data, "retention-record")
+
+    def _inspect_images(self, references: list[str], stage: str) -> list[dict[str, object]]:
+        if not references:
+            return []
+        result = self.runner.run(
+            [DOCKER, "image", "inspect", *references],
+            stage,
+            timeout=CLEANUP_COMMAND_TIMEOUT_SECONDS,
+        )
+        try:
+            images = json.loads(result.stdout)
+        except json.JSONDecodeError as error:
+            raise DeploymentError(stage) from error
+        if not isinstance(images, list) or not all(isinstance(image, dict) for image in images):
+            raise DeploymentError(stage)
+        return images
+
+    def _image_id(self, reference: str, stage: str) -> str | None:
+        result = self.runner.run(
+            [DOCKER, "image", "inspect", reference],
+            stage,
+            check=False,
+            timeout=CLEANUP_COMMAND_TIMEOUT_SECONDS,
+        )
+        if result.returncode != 0:
+            return None
+        try:
+            identifier = json.loads(result.stdout)[0]["Id"]
+        except (IndexError, KeyError, TypeError, json.JSONDecodeError) as error:
+            raise DeploymentError(stage) from error
+        if not isinstance(identifier, str) or not IMAGE_ID_PATTERN.fullmatch(identifier):
+            raise DeploymentError(stage)
+        return identifier
+
+    def _in_use_image_ids(self, stage: str) -> set[str]:
+        listed = self.runner.run(
+            [DOCKER, "container", "ls", "--all", "--quiet", "--no-trunc"],
+            stage,
+            timeout=CLEANUP_COMMAND_TIMEOUT_SECONDS,
+        )
+        container_ids = listed.stdout.decode("utf-8", errors="replace").split()
+        if not all(CONTAINER_ID_PATTERN.fullmatch(identifier) for identifier in container_ids):
+            raise DeploymentError(stage)
+        if not container_ids:
+            return set()
+        inspected = self.runner.run(
+            [DOCKER, "container", "inspect", *container_ids],
+            stage,
+            timeout=CLEANUP_COMMAND_TIMEOUT_SECONDS,
+        )
+        try:
+            image_ids = {container["Image"] for container in json.loads(inspected.stdout)}
+        except (KeyError, TypeError, json.JSONDecodeError) as error:
+            raise DeploymentError(stage) from error
+        if not all(isinstance(identifier, str) and IMAGE_ID_PATTERN.fullmatch(identifier) for identifier in image_ids):
+            raise DeploymentError(stage)
+        return image_ids
+
+    def _repository_images(self, stage: str) -> list[dict[str, object]]:
+        listed = self.runner.run(
+            [DOCKER, "image", "ls", "--quiet", "--no-trunc", IMAGE_REPOSITORY],
+            stage,
+            timeout=CLEANUP_COMMAND_TIMEOUT_SECONDS,
+        )
+        identifiers = sorted(set(listed.stdout.decode("utf-8", errors="replace").split()))
+        if not all(IMAGE_ID_PATTERN.fullmatch(identifier) for identifier in identifiers):
+            raise DeploymentError(stage)
+        return self._inspect_images(identifiers, stage)
+
+    def cleanup_obsolete_images(
+        self,
+        current: Release,
+        previous: Release | None,
+        *,
+        apply: bool = True,
+    ) -> CleanupReport:
+        """Remove application images other than the current and previous release.
+
+        Never touches PostgreSQL or cloudflared images, containers, volumes,
+        networks, or build cache, and never forces a removal.
+        """
+        stage = "image-cleanup"
+        current_id = self._image_id(current.reference, stage)
+        if current_id is None:
+            # Without positively identifying the live image, keep everything.
+            self.cleanup_report = CleanupReport("SKIPPED_CURRENT_UNRESOLVED")
+            return self.cleanup_report
+        keep_ids = {current_id}
+        if previous is not None:
+            previous_id = self._image_id(previous.reference, stage)
+            if previous_id is not None:
+                keep_ids.add(previous_id)
+        in_use = self._in_use_image_ids(stage)
+        images = self._repository_images(stage)
+        removable, skipped = select_obsolete_images(images, keep_ids, in_use)
+        retained = len(images) - len(removable) - skipped
+        removed = 0
+        reclaimed = 0
+        failed = 0
+        for image in removable:
+            identifier = str(image["Id"])
+            size = image.get("Size")
+            if not apply:
+                removed += 1
+                reclaimed += size if isinstance(size, int) and size > 0 else 0
+                continue
+            result = self.runner.run(
+                [DOCKER, "image", "rm", identifier],
+                stage,
+                check=False,
+                timeout=CLEANUP_COMMAND_TIMEOUT_SECONDS,
+            )
+            if result.returncode == 0:
+                removed += 1
+                reclaimed += size if isinstance(size, int) and size > 0 else 0
+            else:
+                failed += 1
+        status = "PASS" if failed == 0 else "PARTIAL"
+        if not apply:
+            status = "DRY_RUN"
+        self.cleanup_report = CleanupReport(status, removed, retained, skipped + failed, reclaimed)
+        return self.cleanup_report
+
+    def read_previous_release(self) -> Release | None:
+        """Read the recorded previous release; None when absent or invalid."""
+        try:
+            lines = PREVIOUS_RELEASE_ENV.read_text(encoding="utf-8").splitlines()
+        except FileNotFoundError:
+            return None
+        except OSError as error:
+            raise DeploymentError("retention-record") from error
+        values = [line.partition("=")[2] for line in lines if line.startswith("PERSONALHUB_PREVIOUS_IMAGE=")]
+        if len(values) != 1 or len(lines) != 1:
+            return None
+        try:
+            return parse_release_reference(values[0])
+        except DeploymentError:
+            return None
+
+    def newest_other_release(self, current: Release) -> Release | None:
+        """Fallback previous release: the newest other full-SHA app image."""
+        stage = "image-cleanup"
+        current_id = self._image_id(current.reference, stage)
+        candidates: list[tuple[str, Release]] = []
+        for image in self._repository_images(stage):
+            release = release_from_image(image)
+            created = image.get("Created")
+            if release is None or image.get("Id") == current_id or not isinstance(created, str):
+                continue
+            candidates.append((created, release))
+        if not candidates:
+            return None
+        # Docker reports RFC 3339 UTC timestamps, which sort chronologically.
+        return max(candidates, key=lambda item: item[0])[1]
+
+
+PRUNE_FLAG = "--prune-obsolete-images"
+APPLY_FLAG = "--apply"
+
+
+def failure_lines(target_sha: str, error: DeploymentError, operations: ProductionOperations) -> list[str]:
+    """Safe, fixed-format failure fields. Never includes raw command output."""
+    if error.switch_attempted:
+        app_health = "FAIL"
+    else:
+        # The candidate was never selected; the previous release keeps serving.
+        app_health = "NOT_SWITCHED"
+    lines = [
+        f"target-sha={target_sha}",
+        f"failed-stage={error.stage}",
+    ]
+    if error.detail is not None:
+        lines.append(f"failure-detail={error.detail}")
+    if operations.disk_capacity is not None:
+        lines.append(f"disk-free-bytes={operations.disk_capacity.free_bytes}")
+        lines.append(f"disk-required-bytes={operations.disk_capacity.required_bytes}")
+    lines.extend(
+        [
+            f"release-switch={'ATTEMPTED' if error.switch_attempted else 'NOT_ATTEMPTED'}",
+            f"backup-object={operations.backup_object}",
+            f"migration-result={operations.migration}",
+            f"app-health={app_health}",
+            f"application-rollback={error.rollback}",
+            f"deployment-result=FAIL stage={error.stage}",
+        ]
+    )
+    return lines
+
+
+def cleanup_lines(report: CleanupReport | None, status: str) -> list[str]:
+    lines = [f"image-cleanup={status}"]
+    if report is not None:
+        lines.extend(
+            [
+                f"image-cleanup-removed={report.removed}",
+                f"image-cleanup-retained={report.retained}",
+                f"image-cleanup-skipped={report.skipped}",
+                f"image-cleanup-reclaimed-bytes={report.reclaimed_bytes}",
+            ]
+        )
+    return lines
+
+
+def _acquire_lock(lock_file) -> bool:
+    try:
+        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    return True
+
+
+def prune_main(apply: bool) -> int:
+    """Operator-only retention cleanup. Not reachable through the SSM document,
+    which passes exactly one validated 40-character SHA."""
+    operations = ProductionOperations()
+    LOCK_FILE.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+    with LOCK_FILE.open("a+b") as lock_file:
+        if not _acquire_lock(lock_file):
+            print("image-cleanup=FAIL stage=concurrent-deployment", file=sys.stderr)
+            return 1
+        try:
+            try:
+                lines = RELEASE_ENV.read_text(encoding="utf-8").splitlines()
+            except OSError as error:
+                raise DeploymentError("release-read") from error
+            values = [line.partition("=")[2] for line in lines if line.startswith("PERSONALHUB_IMAGE=")]
+            if len(values) != 1 or len(lines) != 1:
+                raise DeploymentError("release-validation")
+            current = parse_release_reference(values[0])
+            previous = operations.read_previous_release()
+            previous_source = "RECORDED"
+            if previous is None or previous.sha == current.sha:
+                previous = operations.newest_other_release(current)
+                previous_source = "NEWEST_OTHER" if previous is not None else "NONE"
+            report = operations.cleanup_obsolete_images(current, previous, apply=apply)
+        except DeploymentError as error:
+            print(f"image-cleanup=FAIL stage={error.stage}", file=sys.stderr)
+            return 1
+    print(f"current-sha={current.sha}")
+    print(f"retained-previous-sha={previous.sha if previous is not None else 'NONE'}")
+    print(f"retained-previous-source={previous_source}")
+    for line in cleanup_lines(report, report.status):
+        print(line)
+    return 0 if report.status in ("PASS", "DRY_RUN", "SKIPPED_CURRENT_UNRESOLVED") else 1
+
 
 def main() -> int:
     started = time.monotonic()
     if os.geteuid() != 0:
         print("deployment-result=FAIL stage=root-required application-rollback=NOT_REQUIRED", file=sys.stderr)
         return 1
-    if len(sys.argv) != 2:
+    arguments = sys.argv[1:]
+    if arguments in ([PRUNE_FLAG], [PRUNE_FLAG, APPLY_FLAG]):
+        return prune_main(apply=APPLY_FLAG in arguments)
+    if len(arguments) != 1:
         print("deployment-result=FAIL stage=argument-validation application-rollback=NOT_REQUIRED", file=sys.stderr)
         return 1
 
     try:
-        target_sha = validate_sha(sys.argv[1])
+        target_sha = validate_sha(arguments[0])
     except DeploymentError as error:
         print(f"deployment-result=FAIL stage={error.stage} application-rollback={error.rollback}", file=sys.stderr)
         return 1
@@ -430,24 +973,19 @@ def main() -> int:
     operations = ProductionOperations()
     LOCK_FILE.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
     with LOCK_FILE.open("a+b") as lock_file:
-        try:
-            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
+        if not _acquire_lock(lock_file):
             print("deployment-result=FAIL stage=concurrent-deployment application-rollback=NOT_REQUIRED", file=sys.stderr)
             return 1
 
         try:
             result = deploy_transaction(target_sha, operations)
         except DeploymentError as error:
-            print(f"target-sha={target_sha}", file=sys.stderr)
-            print(f"backup-object={operations.backup_object}", file=sys.stderr)
-            print(f"migration-result={operations.migration}", file=sys.stderr)
-            print(f"app-health=FAIL stage={error.stage}", file=sys.stderr)
-            print(f"application-rollback={error.rollback}", file=sys.stderr)
-            print(f"deployment-result=FAIL stage={error.stage}", file=sys.stderr)
+            for line in failure_lines(target_sha, error, operations):
+                print(line, file=sys.stderr)
             return 1
         except Exception:
             print(f"target-sha={target_sha}", file=sys.stderr)
+            print("failed-stage=unexpected", file=sys.stderr)
             print("application-rollback=UNKNOWN", file=sys.stderr)
             print("deployment-result=FAIL stage=unexpected", file=sys.stderr)
             return 1
@@ -456,10 +994,16 @@ def main() -> int:
     print(f"target-sha={target_sha}")
     print(f"previous-sha={result.previous.sha}")
     print(f"candidate-digest={result.current.digest}")
+    if operations.disk_capacity is not None:
+        print(f"disk-free-bytes={operations.disk_capacity.free_bytes}")
+        print(f"disk-required-bytes={operations.disk_capacity.required_bytes}")
     print(f"backup-object={result.backup_object}")
     print(f"migration-result={result.migration}")
     print("app-health=PASS")
     print(f"application-rollback={result.rollback}")
+    print(f"retained-previous-sha={result.previous.sha}")
+    for line in cleanup_lines(operations.cleanup_report, result.image_cleanup):
+        print(line)
     print(f"final-deployed-sha={result.current.sha}")
     print(f"deployment-duration-seconds={duration:.3f}")
     print("deployment-result=PASS")
