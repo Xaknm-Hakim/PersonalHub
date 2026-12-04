@@ -151,9 +151,26 @@ model Integration {
   lastSyncErrorCode       String?
   syncLeaseId             String?
   syncLeaseExpiresAt      DateTime?
+  autoSyncEnabled         Boolean @default(true)
+  autoSyncFailureCount    Int @default(0)
+  autoSyncRetryAt         DateTime?
   createdAt               DateTime @default(now())
   updatedAt               DateTime @updatedAt
   externalResources       ExternalResource[]
+}
+
+// One row per task or assignment whose calendar projection may be stale.
+// Rows are written by PostgreSQL triggers in the same transaction as the
+// source mutation (see the 20261204090000 migration). Every write takes a new
+// revision, so a row read before a sync run is deleted only if it was not
+// changed again meanwhile. The ("full", "full") row requests a full reconcile.
+model CalendarSyncChange {
+  entityType String
+  entityId   String
+  revision   BigInt   @default(autoincrement())
+  changedAt  DateTime @default(now())
+
+  @@id([entityType, entityId])
 }
 
 model ExternalResource {

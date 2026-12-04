@@ -8,6 +8,7 @@ import {
   type ApiScope
 } from "@/lib/auth/api-tokens";
 import { requireOwnerAction } from "@/lib/auth/web-session";
+import { setGoogleAutomaticSync } from "@/services/integrations/google/auto-sync";
 
 export type TokenFormState = {
   message?: string;
@@ -55,5 +56,11 @@ export async function createApiTokenAction(
 export async function revokeApiTokenAction(form: FormData) {
   await requireOwnerAction();
   await revokeApiToken(String(form.get("id") ?? ""));
+  revalidatePath("/settings");
+}
+
+export async function setGoogleAutomaticSyncAction(form: FormData) {
+  await requireOwnerAction();
+  await setGoogleAutomaticSync(String(form.get("enabled") ?? "") === "true");
   revalidatePath("/settings");
 }

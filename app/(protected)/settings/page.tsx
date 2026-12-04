@@ -3,8 +3,13 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { listApiTokens } from "@/lib/auth/api-tokens";
 import { ApiTokenForm } from "./api-token-form";
-import { revokeApiTokenAction } from "./actions";
+import { revokeApiTokenAction, setGoogleAutomaticSyncAction } from "./actions";
 import { googleIntegrationStatus } from "@/services/integrations/google/service";
+import { googleAutomaticSyncBacklog } from "@/services/integrations/google/auto-sync";
+import {
+  describeAutomaticSync,
+  describeSyncError
+} from "@/services/integrations/google/auto-sync-status";
 import { googleIntegrationIsConfigured } from "@/lib/env";
 
 export const dynamic = "force-dynamic";
@@ -20,6 +25,8 @@ const formatTimestamp = (value: Date | null) =>
 const googleMessages: Record<string, string> = {
   connected: "Google Calendar connected.",
   synced: "Google Calendar projection synchronized.",
+  sync_busy:
+    "A Google Calendar synchronization is already running. Pending changes will be included.",
   disconnected:
     "Google Calendar disconnected. Existing Google calendar data was preserved.",
   state_error:
@@ -99,10 +106,11 @@ export default async function SettingsPage({
 }: {
   searchParams: Promise<{ google?: string; stage?: string; reason?: string }>;
 }) {
-  const [tokens, google, params] = await Promise.all([
+  const [tokens, google, params, backlog] = await Promise.all([
     listApiTokens(),
     googleIntegrationStatus(),
-    searchParams
+    searchParams,
+    googleAutomaticSyncBacklog()
   ]);
   const googleConnected = google?.status === "connected";
   const googleConfigured = googleIntegrationIsConfigured();
@@ -127,23 +135,51 @@ export default async function SettingsPage({
                   </p>
                   <p>Calendar: PersonalHub</p>
                   <p>
+                    Automatic sync:{" "}
+                    <span className="text-foreground">
+                      {google.autoSyncEnabled ? "On" : "Off"}
+                    </span>
+                  </p>
+                  <p data-testid="google-sync-state">
+                    Sync status:{" "}
+                    <span className="text-foreground">
+                      {describeAutomaticSync({ ...google, ...backlog }).label}
+                    </span>
+                  </p>
+                  <p>
                     Last successful sync:{" "}
                     {formatTimestamp(google.lastSuccessfulSyncAt)}
                   </p>
                   {google.lastSyncErrorCode ? (
                     <p className="text-destructive">
-                      Last sync needs attention: {google.lastSyncErrorCode}
+                      Last sync needs attention:{" "}
+                      {describeSyncError(google.lastSyncErrorCode)} (
+                      {google.lastSyncErrorCode})
                     </p>
                   ) : null}
                 </div>
                 <p className="text-muted-foreground">
-                  PersonalHub is authoritative. Sync Now projects open dated
-                  tasks and assignments one way; Google-side edits may be
-                  overwritten.
+                  PersonalHub is authoritative. Open dated tasks and assignments
+                  are projected one way, automatically within about a minute of
+                  a change when automatic sync is on. Sync Now runs a full
+                  projection immediately. Google-side edits to managed events
+                  may be overwritten.
                 </p>
-                <div className="flex gap-2">
+                <div className="flex flex-wrap gap-2">
                   <form method="post" action="/api/v1/integrations/google/sync">
                     <Button type="submit">Sync Now</Button>
+                  </form>
+                  <form action={setGoogleAutomaticSyncAction}>
+                    <input
+                      type="hidden"
+                      name="enabled"
+                      value={google.autoSyncEnabled ? "false" : "true"}
+                    />
+                    <Button type="submit" variant="outline">
+                      {google.autoSyncEnabled
+                        ? "Turn off automatic sync"
+                        : "Turn on automatic sync"}
+                    </Button>
                   </form>
                   <form
                     method="post"
@@ -157,6 +193,12 @@ export default async function SettingsPage({
               </>
             ) : googleConfigured ? (
               <>
+                {google?.status === "reauthorization_required" ? (
+                  <p className="text-destructive">
+                    {describeSyncError("REAUTHORIZATION_REQUIRED")} Changes made
+                    meanwhile are kept and synchronized after you reconnect.
+                  </p>
+                ) : null}
                 <p className="text-muted-foreground">
                   Not connected. PersonalHub requests access only to calendars
                   it creates for this projection.
