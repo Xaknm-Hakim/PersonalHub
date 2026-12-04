@@ -4,7 +4,7 @@
 
 Phase 2C.1 added application CI and a controlled, build-only GitHub Actions publication path. The build role still cannot deploy images, invoke Systems Manager, read production secrets, run production migrations, or restart production.
 
-Phase 2C.2 added a separate manual `workflow_dispatch` deployment through a constrained SSM document and a host-owned transactional helper. Phase 2C.3 composes those proven publication and deployment workflows into an automatic release chain after successful CI on a `main` push. Manual publication and deployment remain available as operational recovery paths.
+Phase 2C.2 added a separate manual `workflow_dispatch` deployment through a constrained SSM document and a host-owned transactional helper. Phase 2C.3 composed those workflows into an automatic release chain after successful CI on a `main` push. Since December 2026 that chain is publication-only: successful `main` CI publishes and verifies the exact image, and production promotion is always an explicit manual `workflow_dispatch` of the deployment workflow.
 
 ## Repository and action integrity
 
@@ -103,13 +103,18 @@ The workflow never publishes or treats `latest` as a deployment identity. ECR ta
 
 ECR can scan only after an image has been uploaded. A failed scan therefore leaves an immutable but rejected candidate in the repository. The separate Phase 2C.2 deployment workflow independently requires a completed scan with zero Critical findings before selecting any digest.
 
-A successful standalone manual publication only creates a candidate artifact. In the automatic release chain, successful verified publication passes the same immutable SHA to the deployment workflow.
+A successful publication, manual or automatic, only creates a verified candidate artifact. Nothing deploys it until an operator dispatches the deployment workflow.
 
 ## Production deployment
 
-`.github/workflows/deploy-production.yml` supports both `workflow_call` and `workflow_dispatch` and requires an exact lowercase 40-character Git SHA. Before sending an SSM command it proves that the commit exists and is reachable from `main`, the immutable ECR tag exists, exactly one `linux/arm64` image manifest exists, source and revision labels match, scanning is complete, and Critical findings are zero.
+`.github/workflows/deploy-production.yml` runs only through `workflow_dispatch` on `main`; no workflow calls it. It requires an exact lowercase 40-character Git SHA and a `promotion` input. Before sending an SSM command it proves that the commit exists and is reachable from `main`, the immutable ECR tag exists, exactly one `linux/arm64` image manifest exists, source and revision labels match, scanning is complete, and Critical findings are zero.
 
-Automatic calls additionally read the current GitHub `main` ref immediately before `ssm:SendCommand`. If it differs from the release SHA, the workflow reports `SUPERSEDED`, does not invoke production, and succeeds because production did not fail. Manual calls intentionally omit this current-head condition so an operator can redeploy or roll back to a reviewed immutable main-history artifact.
+`promotion` is one of:
+
+- `current-main` (default): the SHA must be the current `main` head, both at checkout and when `main` is re-read immediately before `ssm:SendCommand`;
+- `rollback`: required for any older SHA on `main` history, and refused for the current head.
+
+If `main` changes between dispatch and the pre-command re-read so the rule no longer holds, the workflow reports `REFUSED`, does not invoke production, and fails so the operator re-dispatches deliberately. The job summary records the SHA, the promotion type, and who dispatched it.
 
 The workflow assumes only the deploy role and invokes the fixed custom SSM document. It cannot send arbitrary shell content. It polls the command with a bounded timeout and exposes only safe release, digest, backup, migration, health, and rollback status fields.
 
@@ -126,26 +131,28 @@ The host helper serializes deployments with a non-blocking lock and then:
 
 If post-switch application health fails, the helper atomically restores the prior immutable release, recreates only the app, and reports whether application rollback recovered health. It never automatically restores PostgreSQL. A migration may not be backward compatible with the previous application; if rollback health fails, the database remains untouched, the pre-deployment S3 backup remains the recovery anchor, and an operator must perform a separately reviewed recovery.
 
-## Automatic green-main release
+## Automatic image publication
 
-`.github/workflows/release-production.yml` listens only for completion of the workflow named `CI` on `main`. It accepts only a successful push run, captures that run's exact `head_sha`, and passes the same value explicitly to both reusable workflows:
+`.github/workflows/release-production.yml` (named "Automatic image publication") listens only for completion of the workflow named `CI` on `main`. It accepts only a successful push run, captures that run's exact `head_sha`, and passes it explicitly to the publication workflow. It never deploys:
 
 ```text
 main push SHA
   -> CI for that SHA
   -> publish-image(image_sha = CI head SHA)
   -> provenance, SBOM, platform, label, and scan verification
-  -> deploy-production(image_sha = CI head SHA, require_current_main = true)
-  -> current-main comparison
+  -> summary with the promotion command                (production unchanged)
+
+operator: deploy-production(image_sha, promotion = current-main | rollback)
+  -> commit-on-main and promotion-rule checks
+  -> immutable candidate and scan verification
+  -> current-main re-read
   -> constrained SSM deployment
   -> host backup, migration, app switch, and health checks
 ```
 
-The release workflow never derives a later SHA from its checkout or from the mutable branch name. Publication checks out the explicit SHA, image tags and labels use it, deployment verifies it, and the SSM document receives only that SHA. This prevents mixing a CI result, artifact, and deployment from different revisions.
+Neither workflow derives a SHA from its checkout or from the mutable branch name. Publication checks out the explicit SHA, image tags and labels use it, deployment verifies it, and the SSM document receives only that SHA.
 
-Automatic runs share the `personalhub-production-release` concurrency group with `cancel-in-progress: false`. An in-progress release is never canceled because a newer commit arrives. An older run that reaches the pre-command current-head check after `main` advances reports `SUPERSEDED` and leaves production unchanged. GitHub may replace an older pending run in a concurrency group with a newer pending run; such a run has not published or deployed and its SHA has already been superseded.
-
-No GitHub Environment approval is configured. The release needs no repository write permission and uses only `contents: read` and `id-token: write`. The called workflows assume the existing build and deploy roles respectively; no AWS permissions are combined or expanded.
+Publication runs share the `personalhub-production-release` concurrency group with `cancel-in-progress: false`; deployments share `personalhub-production-deploy`. No GitHub Environment approval is configured. Both workflows use only `contents: read` and `id-token: write` and assume the existing build and deploy roles respectively. The AWS OIDC trust (`ref:refs/heads/main`) and the constrained SSM document are unchanged; this change only removes the automatic caller.
 
 ## Operator commands
 
@@ -157,8 +164,9 @@ gh run list --workflow release-production.yml
 gh workflow run publish-image.yml --ref main -f image_sha=<full-git-sha>
 gh run list --workflow publish-image.yml
 gh run watch <run-id> --exit-status
-gh workflow run deploy-production.yml --ref main -f image_sha=<full-git-sha>
+gh workflow run deploy-production.yml --ref main -f image_sha=<main-head-sha> -f promotion=current-main
+gh workflow run deploy-production.yml --ref main -f image_sha=<older-main-sha> -f promotion=rollback
 gh run list --workflow deploy-production.yml
 ```
 
-A normal `main` push requires no manual dispatch: successful exact-SHA CI automatically proceeds through verified publication and deployment. The two manual workflows remain separate operational tools for explicitly selected immutable SHAs; dispatch them only for a reviewed recovery or redeployment.
+A normal `main` push publishes automatically but never deploys. To release, wait for publication to succeed, then dispatch `deploy-production.yml` with the main-head SHA and `promotion=current-main`. Use `promotion=rollback` only for a reviewed return to an earlier main-history image.
