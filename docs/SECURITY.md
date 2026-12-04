@@ -29,7 +29,44 @@ Sessions have a 30-day absolute lifetime and do not slide. Activity is recorded 
 
 ## Login abuse controls
 
-Failed login attempts are persisted in PostgreSQL under a SHA-256 client key. Five failures inside 15 minutes produce a five-minute block. A successful login clears that key. This is temporary throttling, not a permanent lockout. Without proxy trust, the single direct-service key is used. With `PERSONALHUB_TRUST_PROXY=true`, the first `X-Forwarded-For` value is used; enable this only when the trusted ingress overwrites forwarded headers.
+Login attempts are throttled in PostgreSQL under a SHA-256 key derived from the client address. Each attempt is reserved with one atomic `INSERT ... ON CONFLICT DO UPDATE` statement before the password is checked, so concurrent requests serialize on the row lock and a parallel burst cannot slip past the limit. A client may make five attempts inside a 15-minute window; the sixth starts a five-minute block during which every attempt, including a correct password, is refused without password verification. When the block or the window expires, a fresh window starts. A successful login clears the key. This is temporary throttling, not a permanent lockout.
+
+### Client address and trusted proxies
+
+The client address used for throttling is resolved by `lib/security/client-ip.ts`:
+
+| `PERSONALHUB_TRUST_PROXY` | `PERSONALHUB_CLIENT_IP_HEADER` | Address used                                |
+| ------------------------- | ------------------------------ | ------------------------------------------- |
+| unset or `false`          | ignored                        | none: all clients share one `direct` bucket |
+| `true`                    | unset or `x-forwarded-for`     | the **right-most** `X-Forwarded-For` entry  |
+| `true`                    | `cf-connecting-ip`             | `CF-Connecting-IP`                          |
+
+The left-most `X-Forwarded-For` entries are supplied by the client and are never used. Cloudflare appends the real connecting address to any client-supplied `X-Forwarded-For` value, and cloudflared forwards that header unchanged, so the right-most entry is the address Cloudflare saw. Values that are not a single valid IPv4/IPv6 address fall back to the shared `direct` bucket. IPv6 clients are grouped by /64 so one host cannot rotate through its own prefix; IPv4-mapped IPv6 addresses are treated as IPv4.
+
+Security assumptions, checked against the repository's deployment configuration on 2026-12-03:
+
+| Assumption                                                                                               | Where it is configured                                                                                                 | Repository evidence                                                                                                                                                                                                                        | Needs production verification                                                                                                                  |
+| -------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| The app is reachable only through cloudflared; no host port is published.                                | `infra/ansible/roles/personalhub_runtime/templates/compose.production.yml.j2`, `infra/terraform/production/network.tf` | `app` has no `ports`, joins only the internal `backend` and outbound `app_egress` networks; the security group has `ingress = []`.                                                                                                         | Confirm with `ss -H -lntup` on the host (see PRODUCTION.md).                                                                                   |
+| Proxy trust is on in production and off elsewhere.                                                       | Production compose sets `PERSONALHUB_TRUST_PROXY: "true"`; `docker-compose.overhaul.yml` sets `"false"`                | Consistent. `PERSONALHUB_CLIENT_IP_HEADER` is unset in production, so the right-most `X-Forwarded-For` entry is used.                                                                                                                      | No.                                                                                                                                            |
+| Cloudflare appends the real client address as the right-most `X-Forwarded-For` entry.                    | Cloudflare edge behaviour                                                                                              | Cloudflare's HTTP headers documentation.                                                                                                                                                                                                   | Yes (next row).                                                                                                                                |
+| cloudflared forwards `X-Forwarded-For` without appending its own hop, so exactly one trusted hop exists. | cloudflared behaviour; the tunnel's public-hostname route lives in the Cloudflare dashboard, not in this repository    | Only indirect evidence (a cloudflared issue report showing the origin received the client chain plus the visitor address). Dashboard settings such as Access, Workers, or "Remove visitor IP headers" are not visible from the repository. | **Yes.** If cloudflared or a dashboard rule appended another address, every client would share one bucket and anyone could throttle the owner. |
+| `CF-Connecting-IP` cannot be supplied by the client.                                                     | Cloudflare edge behaviour                                                                                              | Cloudflare documents it as set on edge-to-origin traffic but does not state that a client value is overwritten.                                                                                                                            | Only needed before switching to `cf-connecting-ip`.                                                                                            |
+
+**How to verify in production (owner-run, no client addresses logged).** Every login attempt now logs a `login_client_ip` event with `source`, `resolved`, `forwardedEntries`, `hasCfConnectingIp` and `rightmostMatchesCfConnectingIp`. After deployment, sign in once from a normal browser and read the event:
+
+```bash
+sudo /usr/local/sbin/personalhub-compose logs --since 10m app | grep login_client_ip
+```
+
+The assumptions hold if it shows `"resolved":true`, `"forwardedEntries":1` and `"rightmostMatchesCfConnectingIp":true`. Anything else (two entries, `false`, or a `warn` with `"resolved":false`) means an extra hop or header rewrite exists. In that case, set `PERSONALHUB_CLIENT_IP_HEADER=cf-connecting-ip` only after confirming Cloudflare overwrites a client-supplied `CF-Connecting-IP`, or revisit the configuration. Do not test this by sending forged headers at the production service from automation.
+
+Other limits:
+
+- `cf-connecting-ip` is safe only while the origin is reachable exclusively through Cloudflare. Any directly reachable listener would let a client set that header.
+- Throttling is per client address. A distributed attacker with many addresses is limited only by the per-address budget and scrypt cost; the owner password must therefore remain long and unique.
+
+Before 2026-12 the throttle used the **left-most** `X-Forwarded-For` value, which a client could rotate on every request to avoid throttling, and the failure check and failure write were separate statements, so a parallel burst could exceed the limit. Both are fixed and covered by `tests/client-ip.test.ts` and `tests/auth.integration.test.ts`.
 
 Login success, failure, throttling, logout, API-token creation/revocation, API authentication failures, health failures, and safe server-error categories are emitted as one-line JSON. Passwords, bearer credentials, session cookies, request bodies, database URLs, and error messages are not logged.
 
@@ -73,13 +110,14 @@ CORS is intentionally disabled. Quickshell and other native HTTP clients do not 
 
 All current variables are server-only; none use `NEXT_PUBLIC_*`.
 
-| Variable                        | Classification        | Purpose                                                                 |
-| ------------------------------- | --------------------- | ----------------------------------------------------------------------- |
-| `PERSONALHUB_DATABASE_URL`      | secret                | PostgreSQL runtime connection; required and validated in production     |
-| `PERSONALHUB_POSTGRES_PASSWORD` | secret                | Local Compose PostgreSQL initialization                                 |
-| `PERSONALHUB_OWNER_PASSWORD`    | bootstrap-only secret | Temporary input to owner bootstrap; unset immediately afterward         |
-| `PERSONALHUB_TRUST_PROXY`       | server configuration  | Trust ingress-provided host/protocol/client forwarding only when `true` |
-| `PERSONALHUB_TIME_ZONE`         | server configuration  | Planning-date timezone                                                  |
+| Variable                        | Classification        | Purpose                                                                                                           |
+| ------------------------------- | --------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `PERSONALHUB_DATABASE_URL`      | secret                | PostgreSQL runtime connection; required and validated in production                                               |
+| `PERSONALHUB_POSTGRES_PASSWORD` | secret                | Local Compose PostgreSQL initialization                                                                           |
+| `PERSONALHUB_OWNER_PASSWORD`    | bootstrap-only secret | Temporary input to owner bootstrap; unset immediately afterward                                                   |
+| `PERSONALHUB_TRUST_PROXY`       | server configuration  | Trust ingress-provided host/protocol/client forwarding only when `true`                                           |
+| `PERSONALHUB_CLIENT_IP_HEADER`  | server configuration  | Client address header when proxy trust is on: `x-forwarded-for` (default, right-most entry) or `cf-connecting-ip` |
+| `PERSONALHUB_TIME_ZONE`         | server configuration  | Planning-date timezone                                                                                            |
 
 `.env` and `.env.overhaul` are ignored. `.env.example` contains placeholders only. Do not bake real values into an image, build arguments, client variables, or logs. PostgreSQL URL validation fails a production process before Prisma client use when the URL is missing, malformed, non-PostgreSQL, or lacks credentials.
 
@@ -100,7 +138,7 @@ The current Compose stack uses one local role for both jobs, and the shipped con
 
 ## Dependency and ARM64 review
 
-As of 2026-09-15, `npm audit --omit=dev` reports zero production/runtime vulnerabilities. The full development-tree audit reports five vulnerable packages (three moderate, one high, one critical), all under Vitest/Vite/esbuild. The critical Vitest advisory requires its optional UI server to be listening; PersonalHub invokes bounded `vitest run` jobs and does not ship or start Vitest in application runtime. Remediation currently requires a Vitest major upgrade, so it is deferred rather than mixed into this hardening change. Reassess it when updating the test toolchain.
+CI blocks critical and high production dependency advisories; the severity policy, exception process and current exceptions are in [DEPENDENCY-SECURITY.md](DEPENDENCY-SECURITY.md). Development-only advisories (the Vitest/Vite test toolchain) do not ship in the runtime image and are handled in separate toolchain changes.
 
 Authentication uses Node's portable built-in crypto rather than a native password add-on. The official Node 22, PostgreSQL 16, Prisma, and Playwright packages publish Linux ARM64 support. Record whether a cross-platform image was actually built in the release verification report; package inspection alone is not an executed ARM64 build.
 
@@ -112,4 +150,5 @@ Authentication uses Node's portable built-in crypto rather than a native passwor
 - API scopes are intentionally only `read` and `write`.
 - CSP still permits inline styles for compatibility with the current UI.
 - Cross-origin browser API clients are unsupported until an explicit CORS allowlist is designed.
-- Proxy trust is safe only when the ingress strips and rewrites forwarded headers.
+- Proxy trust assumes exactly one trusted ingress hop; see "Client address and trusted proxies".
+- `X-Forwarded-Host` is trusted for the browser Origin/Host comparison when proxy trust is on. Browsers cannot attach that header to cross-site form posts, so it does not weaken CSRF protection, but it is client-controlled through Cloudflare and must not be used for anything else.

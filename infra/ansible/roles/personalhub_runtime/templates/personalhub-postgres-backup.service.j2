@@ -16,7 +16,8 @@ RuntimeDirectoryMode=0700
 Environment=HOME=/run/personalhub-postgres-backup
 Environment=DOCKER_CONFIG=/run/personalhub-postgres-backup
 ExecStart=/usr/local/sbin/personalhub-postgres-backup
-TimeoutStartSec=30min
+TimeoutStartSec=10min
+TimeoutStopSec=30s
 NoNewPrivileges=true
 PrivateDevices=true
 PrivateTmp=true

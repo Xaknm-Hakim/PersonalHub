@@ -1,8 +1,14 @@
-import { createHash } from "node:crypto";
 import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { AuthError } from "@/lib/auth/errors";
 import { revokeSession, validateSessionToken } from "@/lib/auth/owner";
+import { logEvent } from "@/lib/logging";
+import {
+  clientIpDiagnostics,
+  clientIpSource,
+  loginThrottleKeyFor,
+  resolveClientIp
+} from "@/lib/security/client-ip";
 import { assertSameOrigin } from "@/lib/security/origin";
 
 export const sessionCookieName =
@@ -56,9 +62,18 @@ export async function clearCurrentSession() {
 
 export async function loginThrottleKey() {
   const requestHeaders = await headers();
-  const forwarded = trustProxy()
-    ? requestHeaders.get("x-forwarded-for")?.split(",")[0]?.trim()
-    : null;
-  const source = forwarded && forwarded.length <= 64 ? forwarded : "direct";
-  return createHash("sha256").update(source).digest("hex");
+  const source = clientIpSource();
+  if (source !== "direct") {
+    // Every unresolved request shares one throttle bucket, so a broken ingress
+    // header could let anyone throttle the owner. Make that visible, and log
+    // non-identifying header facts so the proxy assumptions documented in
+    // docs/SECURITY.md can be verified from production logs.
+    const resolved = resolveClientIp(requestHeaders, source) !== null;
+    logEvent(resolved ? "info" : "warn", "login_client_ip", {
+      source,
+      resolved,
+      ...clientIpDiagnostics(requestHeaders)
+    });
+  }
+  return loginThrottleKeyFor(requestHeaders);
 }
