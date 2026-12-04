@@ -2,6 +2,7 @@
 
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
+import { pruneExpiredAuthStateQuietly } from "@/lib/auth/maintenance";
 import { loginOwner } from "@/lib/auth/owner";
 import {
   clearCurrentSession,
@@ -14,6 +15,8 @@ import { assertSameOrigin } from "@/lib/security/origin";
 
 export type LoginState = { message?: string };
 
+const failurePruneProbability = 0.05;
+
 export async function loginAction(
   _previous: LoginState,
   formData: FormData
@@ -25,6 +28,10 @@ export async function loginAction(
   const password = String(formData.get("password") ?? "");
   if (!password) return { message: "Enter the owner password." };
   const result = await loginOwner(password, await loginThrottleKey());
+  // A distributed attacker creates one throttle row per address while the
+  // owner may not log in for weeks, so prune occasionally on failures too.
+  if (!result.ok && Math.random() < failurePruneProbability)
+    await pruneExpiredAuthStateQuietly();
   if (!result.ok)
     return {
       message:
@@ -33,6 +40,10 @@ export async function loginAction(
           : "The password is incorrect."
     };
   await setSessionCookie(result.token, result.expiresAt);
+  // Owner logins are rare, so this keeps auth tables bounded without a
+  // scheduler. Cleanup deletes in bounded batches and delays the login by at
+  // most authPruneLimits.requestBudgetMs (lib/auth/maintenance.ts).
+  await pruneExpiredAuthStateQuietly();
   redirect("/");
 }
 

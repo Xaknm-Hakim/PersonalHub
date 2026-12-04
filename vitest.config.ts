@@ -4,6 +4,11 @@ export default defineConfig({
   resolve: { alias: { "@": path.resolve(__dirname, ".") } },
   test: {
     environment: "node",
-    exclude: ["**/node_modules/**", "**/.next/**", "**/*.integration.test.ts"]
+    exclude: [
+      "**/node_modules/**",
+      "**/.next/**",
+      "**/*.integration.test.ts",
+      "integrations/**"
+    ]
   }
 });

@@ -186,6 +186,7 @@ The archived seed file is intentionally not wired to an npm or Make command. Do 
 ## Reference contracts
 
 - [API contract](./docs/API.md)
+- [Read-only MCP adapter for agents](./integrations/mcp/README.md): uses only the versioned API with a `read`-scoped token; never connects to PostgreSQL
 - [v3 platform boundary](./docs/PLATFORM-V3.md)
 - [Domain contract](./docs/DOMAIN.md)
 - [Testing and isolation rules](./docs/TESTING.md)

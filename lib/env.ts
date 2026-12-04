@@ -1,3 +1,5 @@
+import { clientIpSource } from "@/lib/security/client-ip";
+
 type ServerEnvironment = Record<string, string | undefined>;
 
 export function validateServerEnvironment(
@@ -23,9 +25,11 @@ export function validateServerEnvironment(
     !["true", "false"].includes(env.PERSONALHUB_TRUST_PROXY)
   )
     throw new Error("PERSONALHUB_TRUST_PROXY must be true or false.");
+  const clientIpHeader = clientIpSource(env);
   return {
     databaseUrl: value,
-    trustProxy: env.PERSONALHUB_TRUST_PROXY === "true"
+    trustProxy: env.PERSONALHUB_TRUST_PROXY === "true",
+    clientIpHeader
   };
 }
 
