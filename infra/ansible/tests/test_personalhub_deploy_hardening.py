@@ -1653,16 +1653,72 @@ class MigrationLifecycleTests(LifecycleTestCase):
         )
         self.assert_unknown(operations, error)
 
-    def test_refused_launch_with_confirmed_absence_is_known(self):
+    def test_nonzero_launch_exit_with_confirmed_absence_is_unknown(self):
+        # Independent review of 5660231: docker run exits 125 after a transport EOF, and an
+        # immediate exact-name inspection says "No such container". The request may still
+        # have reached the daemon, so this is not a refusal: UNKNOWN, marker kept.
+        cases = {
+            "transport EOF": b"docker: error during connect: Post \"http://%2Fvar%2Frun%2Fdocker.sock/v1.47/containers/create\": EOF.\n",
+            "daemon error response": b"docker: Error response from daemon: Conflict.\n",
+            "no output at all": b"",
+        }
+        for name, stderr in cases.items():
+            with self.subTest(name):
+                self.deploy.UNRECONCILED_MARKER.unlink(missing_ok=True)
+                operations, error = self.migrate(
+                    migration_responses(
+                        self.deploy,
+                        run=completed(returncode=125, stderr=stderr),
+                        inspect=lambda argv: no_such_container(argv[-1]),
+                    )
+                )
+                self.assert_unknown(operations, error)
+                self.assertNotIn(["container", "wait"], self.verbs(operations))
+
+    def test_nonzero_launch_exit_then_absence_blocks_the_next_deployment(self):
+        eof = b"docker: error during connect: Post \"http://%2Fvar%2Frun%2Fdocker.sock/v1.47/containers/create\": EOF.\n"
         operations, error = self.migrate(
             migration_responses(
                 self.deploy,
-                run=completed(returncode=125, stderr=b"docker: Error response from daemon: Conflict.\n"),
+                run=completed(returncode=125, stderr=eof),
                 inspect=lambda argv: no_such_container(argv[-1]),
             )
         )
-        self.assertIsNone(error.unknown_operation)
-        self.assertIsNone(self.marker())
+        lines = self.deploy.failure_lines("b" * 40, error, operations)
+        self.assertIn("operation-outcome=UNKNOWN", lines)
+        self.assertIn("unreconciled-operation=migration", lines)
+        del operations
+
+        # A later, separate helper run passes neither the retry guard nor reaches Docker.
+        retry, _ = self.operations([])
+        with self.assertRaises(self.deploy.DeploymentError) as caught:
+            self.deploy.deploy_transaction("c" * 40, retry)
+        self.assertEqual((caught.exception.stage, caught.exception.detail), ("unreconciled-operation", "outcome-unknown"))
+        self.assertEqual(retry.runner.calls, [])
+        with mock.patch.object(self.deploy.os, "geteuid", return_value=0), mock.patch.object(
+            sys, "argv", ["personalhub-deploy", "c" * 40]
+        ), mock.patch("sys.stdout"), mock.patch("sys.stderr") as err:
+            self.assertEqual(self.deploy.main(), 1)
+        printed = "".join(c.args[0] for c in err.write.call_args_list if c.args)
+        self.assertIn("failed-stage=unreconciled-operation", printed)
+        self.assertIn("operation=migration", self.marker())
+
+    def test_nonzero_launch_exit_with_confirmed_terminal_state_is_known(self):
+        # Confirmed terminal handling is unchanged: an exited, labelled container decides.
+        for exit_code in (0, 1):
+            with self.subTest(exit_code=exit_code):
+                self.deploy.UNRECONCILED_MARKER.unlink(missing_ok=True)
+                operations, _ = self.operations(
+                    migration_responses(self.deploy, exit_code=exit_code, run=completed(returncode=125))
+                )
+                if exit_code == 0:
+                    operations.migrate(self.release("b", "2"))
+                    self.assertEqual(operations.migration, "PASS")
+                else:
+                    with self.assertRaises(self.deploy.DeploymentError) as caught:
+                        operations.migrate(self.release("b", "2"))
+                    self.assertIsNone(caught.exception.unknown_operation)
+                self.assertIsNone(self.marker())
 
     def test_unexecutable_client_is_known(self):
         operations, error = self.migrate(

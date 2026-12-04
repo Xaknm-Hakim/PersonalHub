@@ -1232,7 +1232,6 @@ class ProductionOperations:
         name = f"personalhub-migration-{candidate.sha[:12]}-{int(time.time())}"
         self._write_marker("migration", candidate.sha, name)
 
-        launch_output = b""
         try:
             launched = self.runner.run(
                 [
@@ -1264,12 +1263,15 @@ class ProductionOperations:
                 # The docker client could not be executed at all: nothing was sent.
                 self._clear_marker("migration")
                 raise DeploymentError("migration", detail="launch") from error
-            launch = "ambiguous"  # Client timed out: the daemon may still create or start it.
+            accepted = False  # Client timed out: the daemon may still create or start it.
         else:
-            launch = "accepted" if launched.returncode == 0 else "refused"
-            launch_output = launched.stderr + b"\n" + launched.stdout
+            # A non-zero client exit does not prove the daemon never received
+            # the request (for example a transport EOF after submission), so it
+            # is as ambiguous as a timeout. Only a client that could not be
+            # executed at all (above) proves non-submission.
+            accepted = launched.returncode == 0
 
-        if launch == "accepted":
+        if accepted:
             try:
                 # Returns when the container exits; the client is bounded, the
                 # container is never interrupted.
@@ -1289,11 +1291,7 @@ class ProductionOperations:
             self.migration_container = name  # Removed only after the release, best effort.
             self.migration = "PASS"
             return
-        if observed == "absent" and launch == "refused":
-            # The client finished, the daemon refused, and it confirms no container exists.
-            self._clear_marker("migration")
-            raise DeploymentError("migration", detail=classify_failure(launch_output))
-        # Running, never started, gone after acceptance, ambiguous launch or
+        # Running, never started, absent after any submitted launch, or
         # unobservable: keep the marker and never touch the database.
         raise DeploymentError("migration", detail="outcome-unknown", unknown_operation="migration")
 
