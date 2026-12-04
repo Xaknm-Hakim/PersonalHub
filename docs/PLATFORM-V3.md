@@ -98,7 +98,7 @@ The browser remains responsible for editing, organizing, reviewing, project mana
 
 - v3.1: external-client foundation and Quickshell (complete)
 - v3.2: Google integration foundation and manual one-way Calendar projection
-- v3.3: continuous/background Calendar synchronization and possible inbound semantics
+- v3.3: automatic one-way Calendar synchronization (inbound semantics deferred)
 - v3.4: background jobs and notifications
 - v3.5: Gmail-derived actions
 
@@ -139,3 +139,28 @@ or conflict resolution in v3.2.
 
 See [Google Calendar projection](./GOOGLE-CALENDAR.md) for OAuth, encryption,
 Google Cloud setup, reconciliation, and production provisioning details.
+
+## v3.3: automatic Google Calendar synchronization
+
+v3.3 removes the need to press **Sync Now** after each change while keeping
+the v3.2 projection boundary: PersonalHub stays authoritative and nothing is
+imported from Google.
+
+```text
+task/assignment mutation --(same transaction, DB trigger)--> CalendarSyncChange
+in-process poller (15 s) --(integration lease)--> existing projection --> Google
+```
+
+PostgreSQL triggers record relevant task and assignment changes in the source
+mutation's transaction, so browser and API clients are covered identically and
+a save never depends on Google. A per-item revision makes it safe to clear a
+change only if it was not modified during the run. A single timer started from
+`instrumentation.ts` in the existing Next.js server processes pending changes
+through the same leased path as **Sync Now**, with bounded exponential retry
+for failures. Settings adds an on-by-default toggle, pending/retry status, and
+reauthorization guidance.
+
+No broker, job platform, new endpoint, new process, new OAuth scope, or
+infrastructure change is introduced. See
+[Automatic synchronization](./GOOGLE-CALENDAR.md#automatic-synchronization-v33)
+for details and operational overhead.

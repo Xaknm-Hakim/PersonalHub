@@ -43,7 +43,7 @@ export class GoogleSyncError extends Error {
   }
 }
 
-type GoogleSyncResult = {
+export type GoogleSyncResult = {
   eligible: number;
   created: number;
   updated: number;
@@ -72,73 +72,88 @@ function safeCode(error: unknown) {
     : "SYNC_ITEM_FAILED";
 }
 
+type ProjectionSource = {
+  id: string;
+  title: string;
+  status: string;
+};
+
+function eligibleTask(
+  task: ProjectionSource & { dueDate: Date | null }
+): EligibleItem | null {
+  return task.dueDate && !isTaskClosed(task.status)
+    ? { type: "task", id: task.id, title: task.title, date: task.dueDate }
+    : null;
+}
+
+function eligibleAssignment(
+  assignment: ProjectionSource & { deadline: Date }
+): EligibleItem | null {
+  return !isAssignmentClosed(assignment.status)
+    ? {
+        type: "assignment",
+        id: assignment.id,
+        title: assignment.title,
+        date: assignment.deadline
+      }
+    : null;
+}
+
 async function eligibleItems(): Promise<EligibleItem[]> {
   const [tasks, assignments] = await Promise.all([
     prisma.task.findMany({ where: { dueDate: { not: null } } }),
     prisma.assignment.findMany()
   ]);
   return [
-    ...tasks.flatMap((task) =>
-      task.dueDate && !isTaskClosed(task.status)
-        ? [
-            {
-              type: "task" as const,
-              id: task.id,
-              title: task.title,
-              date: task.dueDate
-            }
-          ]
-        : []
-    ),
-    ...assignments.flatMap((assignment) =>
-      !isAssignmentClosed(assignment.status)
-        ? [
-            {
-              type: "assignment" as const,
-              id: assignment.id,
-              title: assignment.title,
-              date: assignment.deadline
-            }
-          ]
-        : []
-    )
+    ...tasks.flatMap((task) => eligibleTask(task) ?? []),
+    ...assignments.flatMap((assignment) => eligibleAssignment(assignment) ?? [])
   ];
 }
 
-async function reconcileGoogleCalendar(
-  integrationId: string,
+type SyncOperation = "manual_sync" | "automatic_sync";
+
+type Mapping = {
+  id: string;
+  localEntityType: string;
+  localEntityId: string;
+  externalResourceId: string;
+};
+
+type ProjectionRun = {
+  integrationId: string;
+  calendarId: string;
+  google: GoogleCalendarGateway;
+  renewLease: () => Promise<void>;
+  result: GoogleSyncResult;
+  firstErrorCode?: string;
+};
+
+async function ensureManagedCalendar(
+  integration: { id: string; externalCalendarId: string | null },
   google: GoogleCalendarGateway,
   renewLease: () => Promise<void>
-): Promise<GoogleSyncResult> {
-  const startedAt = Date.now();
-  const integration = await prisma.integration.findUnique({
-    where: { id: integrationId },
-    include: { externalResources: true }
-  });
-  if (
-    !integration ||
-    integration.status !== "connected" ||
-    !integration.encryptedRefreshToken
-  )
-    throw new GoogleSyncError("NOT_CONNECTED");
-
+) {
   let calendarId = integration.externalCalendarId;
   const managementMarker = `personalhub-integration:${integration.id}`;
   try {
     await renewLease();
-    if (!calendarId || !(await google.calendarExists(calendarId))) {
-      const managedCalendars =
-        await google.findManagedCalendars(managementMarker);
-      if (managedCalendars.length > 1)
-        throw new GoogleIntegrationError("MULTIPLE_MANAGED_CALENDARS");
-      calendarId =
-        managedCalendars[0] ??
-        (await google.createCalendar(GOOGLE_CALENDAR_NAME, managementMarker));
-      await prisma.integration.update({
-        where: { id: integration.id },
-        data: { externalCalendarId: calendarId }
-      });
-    }
+    if (calendarId && (await google.calendarExists(calendarId)))
+      return { calendarId, replaced: false };
+    const managedCalendars =
+      await google.findManagedCalendars(managementMarker);
+    if (managedCalendars.length > 1)
+      throw new GoogleIntegrationError("MULTIPLE_MANAGED_CALENDARS");
+    calendarId =
+      managedCalendars[0] ??
+      (await google.createCalendar(GOOGLE_CALENDAR_NAME, managementMarker));
+    await prisma.integration.update({
+      where: { id: integration.id },
+      data: { externalCalendarId: calendarId }
+    });
+    return {
+      calendarId,
+      replaced: calendarId !== integration.externalCalendarId
+    };
   } catch (error) {
     const code = safeCode(error);
     await prisma.integration.update({
@@ -147,84 +162,78 @@ async function reconcileGoogleCalendar(
     });
     throw new GoogleSyncError(code);
   }
+}
 
-  const items = await eligibleItems();
-  const eligibleKeys = new Set(items.map((item) => `${item.type}:${item.id}`));
-  const mappings = new Map(
-    integration.externalResources.map((mapping) => [
-      `${mapping.localEntityType}:${mapping.localEntityId}`,
-      mapping
-    ])
-  );
-  const result: GoogleSyncResult = {
-    eligible: items.length,
-    created: 0,
-    updated: 0,
-    deleted: 0,
-    failed: 0
-  };
-  let firstErrorCode: string | undefined;
-
-  for (const item of items) {
-    const key = `${item.type}:${item.id}`;
-    const mapping = mappings.get(key);
-    const deterministicEventId =
-      mapping?.externalResourceId ?? eventId(item.type, item.id);
-    try {
-      await renewLease();
-      const externalResourceId = await google.upsertEvent(
-        calendarId,
-        deterministicEventId,
-        projection(item)
-      );
-      await prisma.externalResource.upsert({
-        where: {
-          provider_localEntityType_localEntityId: {
-            provider: GOOGLE_PROVIDER,
-            localEntityType: item.type,
-            localEntityId: item.id
-          }
-        },
-        create: {
-          integrationId: integration.id,
+async function projectItem(
+  run: ProjectionRun,
+  item: EligibleItem,
+  mapping: Mapping | undefined
+) {
+  const deterministicEventId =
+    mapping?.externalResourceId ?? eventId(item.type, item.id);
+  try {
+    await run.renewLease();
+    const externalResourceId = await run.google.upsertEvent(
+      run.calendarId,
+      deterministicEventId,
+      projection(item)
+    );
+    await prisma.externalResource.upsert({
+      where: {
+        provider_localEntityType_localEntityId: {
           provider: GOOGLE_PROVIDER,
           localEntityType: item.type,
-          localEntityId: item.id,
-          externalResourceId
-        },
-        update: { externalResourceId }
-      });
-      if (mapping) result.updated += 1;
-      else result.created += 1;
-    } catch (error) {
-      result.failed += 1;
-      firstErrorCode ??= safeCode(error);
-    }
+          localEntityId: item.id
+        }
+      },
+      create: {
+        integrationId: run.integrationId,
+        provider: GOOGLE_PROVIDER,
+        localEntityType: item.type,
+        localEntityId: item.id,
+        externalResourceId
+      },
+      update: { externalResourceId }
+    });
+    if (mapping) run.result.updated += 1;
+    else run.result.created += 1;
+    return true;
+  } catch (error) {
+    run.result.failed += 1;
+    run.firstErrorCode ??= safeCode(error);
+    return false;
   }
+}
 
-  for (const mapping of integration.externalResources) {
-    const key = `${mapping.localEntityType}:${mapping.localEntityId}`;
-    if (eligibleKeys.has(key)) continue;
-    try {
-      await renewLease();
-      await google.deleteEvent(calendarId, mapping.externalResourceId);
-      await prisma.externalResource.delete({ where: { id: mapping.id } });
-      result.deleted += 1;
-    } catch (error) {
-      result.failed += 1;
-      firstErrorCode ??= safeCode(error);
-    }
+async function removeProjection(run: ProjectionRun, mapping: Mapping) {
+  try {
+    await run.renewLease();
+    await run.google.deleteEvent(run.calendarId, mapping.externalResourceId);
+    await prisma.externalResource.delete({ where: { id: mapping.id } });
+    run.result.deleted += 1;
+    return true;
+  } catch (error) {
+    run.result.failed += 1;
+    run.firstErrorCode ??= safeCode(error);
+    return false;
   }
+}
 
+async function finishRun(
+  run: ProjectionRun,
+  operation: SyncOperation,
+  startedAt: number
+) {
+  const { result, firstErrorCode } = run;
   if (result.failed) {
     await prisma.integration.update({
-      where: { id: integration.id },
+      where: { id: run.integrationId },
       data: { lastSyncErrorCode: firstErrorCode ?? "PARTIAL_FAILURE" }
     });
     logEvent("warn", "google_calendar_sync_failed", {
       provider: GOOGLE_PROVIDER,
-      integrationId: integration.id,
-      operation: "manual_sync",
+      integrationId: run.integrationId,
+      operation,
       eligible: result.eligible,
       created: result.created,
       updated: result.updated,
@@ -237,22 +246,240 @@ async function reconcileGoogleCalendar(
   }
 
   await prisma.integration.update({
-    where: { id: integration.id },
-    data: { lastSuccessfulSyncAt: new Date(), lastSyncErrorCode: null }
+    where: { id: run.integrationId },
+    data: {
+      lastSuccessfulSyncAt: new Date(),
+      lastSyncErrorCode: null,
+      autoSyncFailureCount: 0,
+      autoSyncRetryAt: null
+    }
   });
   logEvent("info", "google_calendar_sync_succeeded", {
     provider: GOOGLE_PROVIDER,
-    integrationId: integration.id,
-    operation: "manual_sync",
+    integrationId: run.integrationId,
+    operation,
     ...result,
     durationMs: Date.now() - startedAt
   });
   return result;
 }
 
-export async function syncGoogleCalendar(
-  google: GoogleCalendarGateway
+async function connectedIntegration(integrationId: string) {
+  const integration = await prisma.integration.findUnique({
+    where: { id: integrationId },
+    include: { externalResources: true }
+  });
+  if (
+    !integration ||
+    integration.status !== "connected" ||
+    !integration.encryptedRefreshToken
+  )
+    throw new GoogleSyncError("NOT_CONNECTED");
+  return integration;
+}
+
+export async function reconcileGoogleCalendar(
+  integrationId: string,
+  google: GoogleCalendarGateway,
+  renewLease: () => Promise<void>,
+  operation: SyncOperation = "manual_sync"
 ): Promise<GoogleSyncResult> {
+  const startedAt = Date.now();
+  const integration = await connectedIntegration(integrationId);
+  // Read before any source item: a change committed after this point keeps a
+  // higher revision and therefore stays pending for the next run.
+  const pendingThrough = await prisma.calendarSyncChange.aggregate({
+    _max: { revision: true }
+  });
+  const { calendarId } = await ensureManagedCalendar(
+    integration,
+    google,
+    renewLease
+  );
+
+  const items = await eligibleItems();
+  const eligibleKeys = new Set(items.map((item) => `${item.type}:${item.id}`));
+  const mappings = new Map(
+    integration.externalResources.map((mapping) => [
+      `${mapping.localEntityType}:${mapping.localEntityId}`,
+      mapping
+    ])
+  );
+  const run: ProjectionRun = {
+    integrationId: integration.id,
+    calendarId,
+    google,
+    renewLease,
+    result: {
+      eligible: items.length,
+      created: 0,
+      updated: 0,
+      deleted: 0,
+      failed: 0
+    }
+  };
+
+  for (const item of items)
+    await projectItem(run, item, mappings.get(`${item.type}:${item.id}`));
+
+  for (const mapping of integration.externalResources) {
+    const key = `${mapping.localEntityType}:${mapping.localEntityId}`;
+    if (!eligibleKeys.has(key)) await removeProjection(run, mapping);
+  }
+
+  if (!run.result.failed && pendingThrough._max.revision !== null)
+    await prisma.calendarSyncChange.deleteMany({
+      where: { revision: { lte: pendingThrough._max.revision } }
+    });
+  return finishRun(run, operation, startedAt);
+}
+
+export const FULL_SYNC_CHANGE = {
+  entityType: "full",
+  entityId: "full"
+} as const;
+
+/** Most changes one automatic run handles; the rest wait for the next run. */
+export const PENDING_CHANGE_BATCH = 100;
+
+type PendingChange = { entityType: string; entityId: string; revision: bigint };
+
+function pendingChanges() {
+  return prisma.calendarSyncChange.findMany({
+    select: { entityType: true, entityId: true, revision: true },
+    orderBy: { revision: "asc" },
+    take: PENDING_CHANGE_BATCH
+  });
+}
+
+/** Deletes a change only if nothing changed the item again since it was read. */
+function settleChange(change: PendingChange) {
+  return prisma.calendarSyncChange.deleteMany({
+    where: {
+      entityType: change.entityType,
+      entityId: change.entityId,
+      revision: change.revision
+    }
+  });
+}
+
+/** The item's current projection target (if eligible) and its managed event (if any). */
+async function changeTarget(change: PendingChange) {
+  const select = { id: true, title: true, status: true } as const;
+  const item =
+    change.entityType === "task"
+      ? await prisma.task
+          .findUnique({
+            where: { id: change.entityId },
+            select: { ...select, dueDate: true }
+          })
+          .then((task) => (task ? eligibleTask(task) : null))
+      : change.entityType === "assignment"
+        ? await prisma.assignment
+            .findUnique({
+              where: { id: change.entityId },
+              select: { ...select, deadline: true }
+            })
+            .then((assignment) =>
+              assignment ? eligibleAssignment(assignment) : null
+            )
+        : null;
+  const mapping = await prisma.externalResource.findUnique({
+    where: {
+      provider_localEntityType_localEntityId: {
+        provider: GOOGLE_PROVIDER,
+        localEntityType: change.entityType,
+        localEntityId: change.entityId
+      }
+    }
+  });
+  return { item, mapping: mapping ?? undefined };
+}
+
+/**
+ * Settles, without contacting Google, every pending change that cannot affect
+ * the calendar: an undated or closed item that has no managed event. Returns
+ * how many pending changes remain and need a provider run.
+ */
+export async function settleChangesWithoutProviderWork() {
+  for (const change of await pendingChanges()) {
+    if (change.entityType === FULL_SYNC_CHANGE.entityType) continue;
+    const { item, mapping } = await changeTarget(change);
+    if (!item && !mapping) await settleChange(change);
+  }
+  return prisma.calendarSyncChange.count();
+}
+
+/**
+ * Projects only the items recorded as changed. A pending full-sync request, or
+ * a dedicated calendar that had to be rediscovered or recreated, falls back to
+ * the full reconcile so every mapping is checked against the current calendar.
+ */
+export async function reconcilePendingGoogleCalendarChanges(
+  integrationId: string,
+  google: GoogleCalendarGateway,
+  renewLease: () => Promise<void>
+): Promise<GoogleSyncResult> {
+  const startedAt = Date.now();
+  const integration = await connectedIntegration(integrationId);
+  const changes = await pendingChanges();
+  if (
+    changes.some((change) => change.entityType === FULL_SYNC_CHANGE.entityType)
+  )
+    return reconcileGoogleCalendar(
+      integrationId,
+      google,
+      renewLease,
+      "automatic_sync"
+    );
+  const { calendarId, replaced } = await ensureManagedCalendar(
+    integration,
+    google,
+    renewLease
+  );
+  if (replaced)
+    return reconcileGoogleCalendar(
+      integrationId,
+      google,
+      renewLease,
+      "automatic_sync"
+    );
+
+  const run: ProjectionRun = {
+    integrationId: integration.id,
+    calendarId,
+    google,
+    renewLease,
+    result: { eligible: 0, created: 0, updated: 0, deleted: 0, failed: 0 }
+  };
+  for (const change of changes) {
+    const { item, mapping } = await changeTarget(change);
+    if (item) run.result.eligible += 1;
+    const settled = item
+      ? await projectItem(run, item, mapping)
+      : mapping
+        ? await removeProjection(run, mapping)
+        : true;
+    if (settled) await settleChange(change);
+  }
+  return finishRun(run, "automatic_sync", startedAt);
+}
+
+/** Durably asks the next automatic run for a full reconcile. */
+export async function requestFullGoogleCalendarSync() {
+  await prisma.$executeRaw`
+    INSERT INTO "CalendarSyncChange" ("entityType", "entityId", "revision", "changedAt")
+    VALUES (
+      ${FULL_SYNC_CHANGE.entityType},
+      ${FULL_SYNC_CHANGE.entityId},
+      nextval(pg_get_serial_sequence('"CalendarSyncChange"', 'revision')),
+      CURRENT_TIMESTAMP AT TIME ZONE 'UTC'
+    )
+    ON CONFLICT ("entityType", "entityId") DO UPDATE
+    SET "revision" = EXCLUDED."revision", "changedAt" = EXCLUDED."changedAt"`;
+}
+
+async function leasedIntegrationId() {
   const integration = await prisma.integration.findUnique({
     where: { provider: GOOGLE_PROVIDER },
     select: { id: true, status: true, encryptedRefreshToken: true }
@@ -263,8 +490,24 @@ export async function syncGoogleCalendar(
     !integration.encryptedRefreshToken
   )
     throw new GoogleSyncError("NOT_CONNECTED");
-  return withGoogleSyncLease(integration.id, (renewLease) =>
-    reconcileGoogleCalendar(integration.id, google, renewLease)
+  return integration.id;
+}
+
+export async function syncGoogleCalendar(
+  google: GoogleCalendarGateway
+): Promise<GoogleSyncResult> {
+  const integrationId = await leasedIntegrationId();
+  return withGoogleSyncLease(integrationId, (renewLease) =>
+    reconcileGoogleCalendar(integrationId, google, renewLease)
+  );
+}
+
+export async function syncPendingGoogleCalendarChanges(
+  google: GoogleCalendarGateway
+): Promise<GoogleSyncResult> {
+  const integrationId = await leasedIntegrationId();
+  return withGoogleSyncLease(integrationId, (renewLease) =>
+    reconcilePendingGoogleCalendarChanges(integrationId, google, renewLease)
   );
 }
 

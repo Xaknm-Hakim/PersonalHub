@@ -3,6 +3,7 @@ import { requireOwnerAction } from "@/lib/auth/web-session";
 import { googleIntegrationEnv } from "@/lib/env";
 import { OriginError } from "@/lib/security/origin";
 import { runGoogleCalendarSync } from "@/services/integrations/google/service";
+import { GoogleSyncError } from "@/services/integrations/google/sync";
 
 export async function POST(_request: Request) {
   void _request;
@@ -22,9 +23,11 @@ export async function POST(_request: Request) {
       `${config.publicOrigin}/settings?google=synced`,
       303
     );
-  } catch {
+  } catch (error) {
+    const busy =
+      error instanceof GoogleSyncError && error.code === "SYNC_IN_PROGRESS";
     return NextResponse.redirect(
-      `${config.publicOrigin}/settings?google=sync_error`,
+      `${config.publicOrigin}/settings?google=${busy ? "sync_busy" : "sync_error"}`,
       303
     );
   }
