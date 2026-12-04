@@ -19,6 +19,7 @@ import {
 import { ThemeToggle } from "@/components/theme-toggle";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { readPreference, writePreference } from "@/lib/browser-storage";
 import { logoutAction } from "@/app/login/actions";
 
 const sidebarStorageKey = "personalhub-sidebar-open";
@@ -39,14 +40,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const [sidebarOpen, setSidebarOpen] = React.useState(true);
 
   React.useEffect(() => {
-    const saved = window.localStorage.getItem(sidebarStorageKey);
+    const saved = readPreference(sidebarStorageKey);
     if (saved === "false") setSidebarOpen(false);
   }, []);
 
   const toggleSidebar = React.useCallback(() => {
     setSidebarOpen((current) => {
       const next = !current;
-      window.localStorage.setItem(sidebarStorageKey, String(next));
+      writePreference(sidebarStorageKey, String(next));
       return next;
     });
   }, []);

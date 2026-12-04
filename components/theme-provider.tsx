@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import { readPreference, writePreference } from "@/lib/browser-storage";
 
 type Theme = "light" | "dark";
 
@@ -18,9 +19,7 @@ function applyTheme(theme: Theme) {
 
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
   React.useEffect(() => {
-    const savedTheme = window.localStorage.getItem(
-      "personalhub-theme"
-    ) as Theme | null;
+    const savedTheme = readPreference("personalhub-theme") as Theme | null;
     applyTheme(savedTheme ?? getSystemTheme());
   }, []);
 
@@ -31,16 +30,14 @@ export function useTheme() {
   const [theme, setThemeState] = React.useState<Theme>("light");
 
   React.useEffect(() => {
-    const savedTheme = window.localStorage.getItem(
-      "personalhub-theme"
-    ) as Theme | null;
+    const savedTheme = readPreference("personalhub-theme") as Theme | null;
     const initialTheme = savedTheme ?? getSystemTheme();
     setThemeState(initialTheme);
     applyTheme(initialTheme);
   }, []);
 
   const setTheme = React.useCallback((nextTheme: Theme) => {
-    window.localStorage.setItem("personalhub-theme", nextTheme);
+    writePreference("personalhub-theme", nextTheme);
     setThemeState(nextTheme);
     applyTheme(nextTheme);
   }, []);
