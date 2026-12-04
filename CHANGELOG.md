@@ -9,7 +9,7 @@ Release candidate assembled from PRs #1–#10. Nothing here is released until th
 ### Security
 
 - Login throttle: key on the right-most `X-Forwarded-For` value (or a configured `PERSONALHUB_CLIENT_IP_HEADER`, e.g. `cf-connecting-ip`), group IPv6 by /64, make the throttle upsert atomic, and log a `login_client_ip` diagnostic event. Closes a spoofing and parallel-burst bypass. (#1)
-- Update Next.js 16.3.5 to 16.4.6 and add a CI gate that blocks critical and high production dependency advisories (`npm run audit:production`). A time-boxed exception for the `zod` advisory runs to 2027-01-31. (#7)
+- Update Next.js 16.3.5 to 16.4.6 and add a CI gate that blocks critical and high production dependency advisories (`npm run audit:production`). The accepted `zod` advisory exception expires 2027-01-31. (#7)
 - Refresh vulnerable development dependencies within existing ranges: cross-spawn, brace-expansion, minimatch. (#8)
 - Upgrade Vitest 2.1.9 to 5.1.2 (adds `vite ^8.4.1` as a devDependency) to clear the Vitest, Vite, Tinypool and esbuild advisories. (#9)
 
