@@ -11,6 +11,7 @@ those findings.
 from __future__ import annotations
 
 import ast
+import errno
 import json
 import os
 from pathlib import Path
@@ -1920,6 +1921,170 @@ class ReconcileTests(LifecycleTestCase):
                 code, printed = self.reconcile([], clear=True)
                 self.assertEqual(code, 1)
                 self.assertIsNotNone(self.marker())
+
+
+# ---------------------------------------------------------------------------
+# Real subprocess classification: only a definitive non-start is "launch"
+# ---------------------------------------------------------------------------
+
+FAKE_DOCKER = """\
+import sys, time
+log, argv = {log!r}, sys.argv[1:]
+if argv[:1] == ["run"]:
+    name = argv[argv.index("--name") + 1]
+    with open(log, "a") as f:
+        f.write("run " + name + "\\n")
+    sys.stdout.write("0123abcd\\n")
+    sys.stdout.flush()
+    time.sleep(0.5)
+    sys.exit(0)
+if argv[:2] == ["container", "inspect"]:
+    sys.stderr.write("Error: No such container: " + argv[2] + "\\n")
+    sys.exit(1)
+if argv[:2] == ["container", "ls"]:
+    sys.exit(0)
+sys.exit(2)
+"""
+
+
+class RealRunnerTests(LifecycleTestCase):
+    def setUp(self):
+        super().setUp()
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: subprocess.run(["rm", "-rf", str(self.root)], check=False))
+        self.log = self.root / "submissions.log"
+        docker = self.root / "docker"
+        docker.write_text(f"#!{sys.executable}\n" + FAKE_DOCKER.format(log=str(self.log)))
+        docker.chmod(0o755)
+        patch = mock.patch.object(self.deploy, "DOCKER", str(docker))
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.runner = self.deploy.CommandRunner()
+
+    def submissions(self):
+        return self.log.read_text().splitlines() if self.log.exists() else []
+
+    def enomem_after_submission(self):
+        """Make the first poll() after the child recorded its submission fail with ENOMEM."""
+        log = self.log
+        real = subprocess._PopenSelector
+        state = {"raised": False}
+
+        class FailingSelector(real):
+            def select(self, timeout=None):
+                if not state["raised"] and log.exists():
+                    state["raised"] = True
+                    raise OSError(errno.ENOMEM, "Cannot allocate memory")
+                return super().select(timeout)
+
+        return mock.patch.object(subprocess, "_PopenSelector", FailingSelector), state
+
+    def test_enomem_while_polling_after_submission_is_ambiguous(self):
+        patch, state = self.enomem_after_submission()
+        with patch, self.assertRaises(self.deploy.DeploymentError) as caught:
+            self.runner.run([self.deploy.DOCKER, "run", "--name", "x"], "migration", timeout=20)
+        self.assertTrue(state["raised"])
+        self.assertEqual(caught.exception.detail, "ambiguous")
+        self.assertEqual(self.submissions(), ["run x"])
+
+    def test_enomem_after_migration_submission_keeps_the_barrier(self):
+        # Codex reproduction: a real child records the migration submission, then poll()
+        # fails with ENOMEM. Previously this was "launch", the marker was cleared and a
+        # second migration could be submitted.
+        operations = self.deploy.ProductionOperations()
+        patch, state = self.enomem_after_submission()
+        with patch, self.assertRaises(self.deploy.DeploymentError) as caught:
+            operations.migrate(self.release("b", "2"))
+        self.assertTrue(state["raised"])
+        self.assertEqual((caught.exception.unknown_operation, caught.exception.detail), ("migration", "outcome-unknown"))
+        self.assertEqual(len(self.submissions()), 1)
+        marker = self.marker()
+        self.assertIn("operation=migration", marker)
+        self.assertIn("reference=" + self.submissions()[0].split()[1], marker)
+
+        # A fresh helper invocation cannot submit another migration.
+        with self.assertRaises(self.deploy.DeploymentError) as retry:
+            self.deploy.deploy_transaction("c" * 40, self.deploy.ProductionOperations())
+        self.assertEqual(retry.exception.stage, "unreconciled-operation")
+        with mock.patch.object(self.deploy.os, "geteuid", return_value=0), mock.patch.object(
+            sys, "argv", ["personalhub-deploy", "c" * 40]
+        ), mock.patch("sys.stdout"), mock.patch("sys.stderr") as err:
+            self.assertEqual(self.deploy.main(), 1)
+        self.assertIn("failed-stage=unreconciled-operation", "".join(c.args[0] for c in err.write.call_args_list))
+        self.assertEqual(len(self.submissions()), 1)
+        self.assertEqual(self.marker(), marker)
+
+    def test_process_creation_failure_is_ambiguous(self):
+        # Popen can fail after fork or exec, so even this is not proof of non-submission.
+        with mock.patch.object(subprocess, "Popen", side_effect=OSError(errno.ENOMEM, "fork")):
+            with self.assertRaises(self.deploy.DeploymentError) as caught:
+                self.runner.run([self.deploy.DOCKER, "run"], "migration", timeout=5)
+        self.assertEqual(caught.exception.detail, "ambiguous")
+
+        operations = self.deploy.ProductionOperations()
+        with mock.patch.object(subprocess, "Popen", side_effect=OSError(errno.EAGAIN, "fork")):
+            with self.assertRaises(self.deploy.DeploymentError) as caught:
+                operations.migrate(self.release("b", "2"))
+        self.assertEqual(caught.exception.unknown_operation, "migration")
+        self.assertIsNotNone(self.marker())
+
+    def test_genuinely_missing_executable_is_a_definitive_launch_failure(self):
+        missing = self.root / "missing-docker"
+        not_executable = self.root / "not-executable"
+        not_executable.write_text("#!/bin/sh\n")
+        not_executable.chmod(0o644)
+        for path in (missing, not_executable, self.root, Path("docker")):
+            with self.subTest(path=str(path)):
+                with mock.patch.object(subprocess, "Popen") as popen, self.assertRaises(self.deploy.DeploymentError) as caught:
+                    self.runner.run([str(path), "run"], "migration", timeout=5)
+                self.assertEqual(caught.exception.detail, "launch")
+                popen.assert_not_called()
+
+        with mock.patch.object(self.deploy, "DOCKER", str(missing)):
+            operations = self.deploy.ProductionOperations()
+            with self.assertRaises(self.deploy.DeploymentError) as caught:
+                operations.migrate(self.release("b", "2"))
+        self.assertEqual((caught.exception.detail, caught.exception.unknown_operation), ("launch", None))
+        self.assertIsNone(self.marker())
+        self.assertEqual(self.submissions(), [])
+
+    def test_timeout_kills_and_reaps_within_a_bound(self):
+        started = time.monotonic()
+        with self.assertRaises(self.deploy.DeploymentError) as caught:
+            self.runner.run([sys.executable, "-c", "import time; time.sleep(60)"], "stage", timeout=0.5)
+        self.assertEqual(caught.exception.detail, "timeout")
+        self.assertLess(time.monotonic() - started, 0.5 + self.deploy.REAP_TIMEOUT_SECONDS)
+
+    def test_timeout_is_still_ambiguous_for_a_migration_launch(self):
+        operations = self.deploy.ProductionOperations()
+        with mock.patch.object(operations, "_within", return_value=0.2):
+            with self.assertRaises(self.deploy.DeploymentError) as caught:
+                operations.migrate(self.release("b", "2"))
+        self.assertEqual(caught.exception.unknown_operation, "migration")
+        self.assertIsNotNone(self.marker())
+
+    def test_normal_process_behaviour_is_unchanged(self):
+        result = self.runner.run(
+            [sys.executable, "-c", "import sys; sys.stdout.write(sys.stdin.read().upper()); sys.stderr.write('e')"],
+            "stage",
+            timeout=10,
+            input_bytes=b"abc",
+        )
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"ABC", b"e"))
+        failing = [sys.executable, "-c", "import sys; sys.stderr.write('no space left on device'); sys.exit(3)"]
+        self.assertEqual(self.runner.run(failing, "stage", timeout=10, check=False).returncode, 3)
+        with self.assertRaises(self.deploy.DeploymentError) as caught:
+            self.runner.run(failing, "stage", timeout=10, classify=True)
+        self.assertEqual(caught.exception.detail, "no-space")
+        self.assertNotIn("no space", str(caught.exception))
+
+    def test_only_definitive_non_start_clears_a_lifecycle_marker(self):
+        # Audit: migrate is the only caller that treats a runner error as proof of
+        # non-submission, and it accepts nothing but detail="launch".
+        source = TEMPLATE.read_text(encoding="utf-8")
+        self.assertEqual(source.count('detail == "launch"'), 1)
+        self.assertNotIn('detail == "ambiguous"', source)
+        self.assertNotIn("subprocess.run(", source)
 
 
 class ScopedInstallTests(HardeningTestCase):

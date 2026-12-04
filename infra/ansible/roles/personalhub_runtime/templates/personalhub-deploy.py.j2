@@ -174,6 +174,7 @@ FAILURE_CATEGORIES = (
 FAILURE_DETAILS = frozenset(name for name, _ in FAILURE_CATEGORIES) | {
     "unknown",
     "launch",
+    "ambiguous",
     "budget",
     "no-inodes",
     "unit-config",
@@ -611,7 +612,21 @@ class Budget:
         return min(cap, available)
 
 
+# Bounded wait for a killed child to be reaped while handling a failure.
+REAP_TIMEOUT_SECONDS = 5
+
+
 class CommandRunner:
+    """Run one bounded command and classify how it ended.
+
+    detail="launch" means the command definitively never started: the
+    executable is missing or not executable, checked before any process is
+    created. Every failure once process creation has begun (fork or exec
+    errors, output collection, polling, waiting) may have happened after the
+    command already acted, so it is reported as detail="ambiguous", and
+    callers must treat it like a timeout: the outcome is not known.
+    """
+
     def run(
         self,
         argv: list[str],
@@ -622,23 +637,55 @@ class CommandRunner:
         check: bool = True,
         classify: bool = False,
     ) -> subprocess.CompletedProcess[bytes]:
+        executable = argv[0]
+        if not (os.path.isabs(executable) and os.path.isfile(executable) and os.access(executable, os.X_OK)):
+            raise DeploymentError(stage, detail="launch")
         try:
-            result = subprocess.run(
+            process = subprocess.Popen(
                 argv,
-                input=input_bytes,
+                stdin=subprocess.PIPE if input_bytes is not None else None,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
-                check=False,
-                timeout=timeout,
             )
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            # Popen can fail after the child has been forked or even executed
+            # (for example while reading the exec status), so this is not proof
+            # that nothing ran.
+            raise DeploymentError(stage, detail="ambiguous") from error
+        try:
+            stdout, stderr = process.communicate(input=input_bytes, timeout=timeout)
         except subprocess.TimeoutExpired as error:
+            self._stop(process)
             raise DeploymentError(stage, detail="timeout") from error
-        except OSError as error:
-            raise DeploymentError(stage, detail="launch") from error
+        except Exception as error:
+            # The process exists, then output collection, polling or waiting failed: the
+            # command may already have acted.
+            self._stop(process)
+            raise DeploymentError(stage, detail="ambiguous") from error
+        finally:
+            for stream in (process.stdin, process.stdout, process.stderr):
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except OSError:
+                        pass
+        result = subprocess.CompletedProcess(argv, process.returncode, stdout, stderr)
         if check and result.returncode != 0:
             detail = classify_failure(result.stderr + b"\n" + result.stdout) if classify else None
             raise DeploymentError(stage, detail=detail)
         return result
+
+    @staticmethod
+    def _stop(process: subprocess.Popen[bytes]) -> None:
+        """Kill the client and reap it with a bounded wait; never blocks indefinitely."""
+        try:
+            process.kill()
+        except OSError:
+            pass
+        try:
+            process.wait(timeout=REAP_TIMEOUT_SECONDS)
+        except (subprocess.TimeoutExpired, OSError):
+            pass
 
 
 class ProductionOperations:
@@ -1260,7 +1307,8 @@ class ProductionOperations:
             )
         except DeploymentError as error:
             if error.detail == "launch":
-                # The docker client could not be executed at all: nothing was sent.
+                # The docker client definitively never started: nothing was sent.
+                # Anything else (timeout, ambiguous) may have reached the daemon.
                 self._clear_marker("migration")
                 raise DeploymentError("migration", detail="launch") from error
             accepted = False  # Client timed out: the daemon may still create or start it.
