@@ -535,7 +535,7 @@ class OfflineRollbackTests(HardeningTestCase):
 
     def test_migration_never_pulls(self):
         with isolated_state(self.deploy):
-            runner = ScriptedRunner(self.deploy, migration_responses(self.deploy, status="exited", exit_code=0))
+            runner = ScriptedRunner(self.deploy, migration_responses(self.deploy))
             operations = self.deploy.ProductionOperations()
             operations.runner = runner
             operations.migrate(self.release("b", "2"))
@@ -879,10 +879,9 @@ class TimeBudgetTests(HardeningTestCase):
 
     def test_a_full_deployment_fits_when_backup_starts_promptly(self):
         deploy = self.deploy
-        backup = deploy.backup_required_seconds(
-            deploy.BACKUP_UNIT_START_TIMEOUT_SECONDS, deploy.BACKUP_UNIT_STOP_TIMEOUT_SECONDS
+        needed = (
+            deploy.BACKUP_LIFECYCLE_SECONDS + deploy.MIGRATION_LIFECYCLE_SECONDS + deploy.SWITCH_ROLLBACK_RESERVE_SECONDS
         )
-        needed = backup + deploy.MIGRATION_REQUIRED_SECONDS + deploy.SWITCH_ROLLBACK_RESERVE_SECONDS
         # Preflight and a typical pull take a few minutes; at least ten must remain.
         self.assertLessEqual(needed, deploy.HELPER_BUDGET_SECONDS - 600)
 
@@ -1193,7 +1192,14 @@ class CommandLineTests(HardeningTestCase):
 
 
 # ---------------------------------------------------------------------------
-# Backup and migration lifecycle (final review blocker)
+# Backup and migration lifecycle invariants
+#
+# Invariant 1, unknown is not absent: an observation failure is never taken as
+# termination or absence, in the deployment or in manual reconciliation, and a
+# marker is cleared only on positive, correlated evidence of a terminal state.
+# Invariant 2, the release reserve is kept: each lifecycle runs against one
+# absolute deadline that already includes preflight, launch, execution,
+# observation, termination, verification and result retrieval.
 # ---------------------------------------------------------------------------
 
 
@@ -1233,6 +1239,29 @@ class FakeClock:
         self.now += seconds
 
 
+class ClockedRunner(ScriptedRunner):
+    """ScriptedRunner on a fake clock. ``spend(argv, timeout)`` is how long each command takes.
+
+    The default worst case makes every command use its whole timeout, so the
+    tests charge the full overhead of every lifecycle command.
+    """
+
+    def __init__(self, module, responses, clock, spend=lambda argv, timeout: timeout):
+        super().__init__(module, responses)
+        self.clock = clock
+        self.spend = spend
+        self.timeouts = []
+
+    def run(self, argv, stage, *, timeout, input_bytes=None, check=True, classify=False):
+        self.timeouts.append(timeout)
+        self.clock.now += min(self.spend(argv, timeout), timeout)
+        return super().run(argv, stage, timeout=timeout, input_bytes=input_bytes, check=check, classify=classify)
+
+
+def timed_out(deploy, stage="migration"):
+    return lambda argv: deploy.DeploymentError(stage, detail="timeout")
+
+
 def unit_state(active="inactive", result="success", invocation="a" * 32, start="10min", stop="30s", reload="no"):
     return (
         f"ActiveState={active}\nSubState=dead\nResult={result}\nInvocationID={invocation}\n"
@@ -1244,88 +1273,219 @@ BACKUP_JOURNAL = (
     b"backup-object=s3://personalhub-production-210855481769-pg-backups/postgresql/scheduled/"
     b"personalhub-20261204T000000000000Z.dump\nbackup-result=PASS\n"
 )
+OLD = "1" * 32
+NEW = "2" * 32
 
 
-def systemd_responses(deploy, states, *, start_error=None, queued=lambda: False):
-    """states: list of `systemctl show` outputs, consumed in order (last repeats)."""
+def systemd_responses(deploy, states, *, start_error=None, queued=lambda: False, show_error=None):
+    """states: `systemctl show` outputs, consumed in order (the last one repeats)."""
     remaining = list(states)
 
     def show(argv):
+        if show_error is not None:
+            return show_error
         value = remaining.pop(0) if len(remaining) > 1 else remaining[0]
         return completed(argv, stdout=value)
 
-    def start(argv):
-        if start_error is not None:
-            return start_error
-        return completed(argv)
+    def jobs(argv):
+        return completed(argv, stdout=b"12 personalhub-postgres-backup.service start running\n" if queued() else b"")
 
     return [
         ([deploy.SYSTEMCTL, "show"], show),
-        ([deploy.SYSTEMCTL, "list-jobs"], lambda argv: completed(argv, stdout=b"12 personalhub-postgres-backup.service start running\n" if queued() else b"")),
-        ([deploy.SYSTEMCTL, "start"], start),
+        ([deploy.SYSTEMCTL, "list-jobs"], jobs),
+        ([deploy.SYSTEMCTL, "start"], (lambda argv: start_error) if start_error is not None else completed()),
         ([deploy.JOURNALCTL], completed(stdout=BACKUP_JOURNAL)),
     ]
 
 
-def migration_responses(deploy, *, status, exit_code, wait_timeout=False, run_error=False, exists=True):
-    def inspect(argv):
-        if not exists:
-            return completed(argv, 1, stderr=b"No such container")
-        return completed(argv, stdout=json.dumps([{"State": {"Status": status, "ExitCode": exit_code}}]).encode())
+DAEMON_DOWN = completed(
+    returncode=1,
+    stderr=b"Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?\n",
+)
 
-    def wait(argv):
-        if wait_timeout:
-            return deploy.DeploymentError("migration", detail="timeout")
-        return completed(argv, stdout=f"{exit_code}\n".encode())
+
+def no_such_container(name):
+    return completed(returncode=1, stderr=f"Error: No such container: {name}\n".encode())
+
+
+def migration_responses(
+    deploy, *, status="exited", exit_code=0, run=None, wait=None, inspect=None, label="migration"
+):
+    def inspect_response(argv):
+        if inspect is not None:
+            return inspect(argv) if callable(inspect) else inspect
+        document = [
+            {
+                "Config": {"Labels": {"com.personalhub.role": label}},
+                "State": {"Status": status, "ExitCode": exit_code},
+            }
+        ]
+        return completed(argv, stdout=json.dumps(document).encode())
 
     return [
-        ([deploy.DOCKER, "run"], (lambda argv: deploy.DeploymentError("migration", detail="timeout")) if run_error else completed()),
-        ([deploy.DOCKER, "container", "wait"], wait),
-        ([deploy.DOCKER, "container", "inspect"], inspect),
+        ([deploy.DOCKER, "run"], run if run is not None else completed(stdout=b"0123abcd\n")),
+        ([deploy.DOCKER, "container", "wait"], wait if wait is not None else completed(stdout=f"{exit_code}\n".encode())),
+        ([deploy.DOCKER, "container", "inspect"], inspect_response),
         ([deploy.DOCKER, "container", "rm"], completed()),
         ([deploy.DOCKER, "container", "ls"], completed(stdout=b"")),
     ]
 
 
-class BackupLifecycleTests(HardeningTestCase):
+class LifecycleTestCase(HardeningTestCase):
     def setUp(self):
         # The backup URI pattern is rendered from Ansible variables.
         patch = mock.patch.object(self.deploy, "BACKUP_URI_PATTERN", load_rendered_module().BACKUP_URI_PATTERN)
         patch.start()
         self.addCleanup(patch.stop)
+        state = isolated_state(self.deploy)
+        state.__enter__()
+        self.addCleanup(state.__exit__, None, None, None)
 
-    def operations(self, responses, *, remaining=None):
+    def operations(self, responses, *, remaining=None, spend=lambda argv, timeout: 0):
         clock = FakeClock()
         operations = self.deploy.ProductionOperations(clock=clock, sleep=clock.sleep)
-        operations.runner = ScriptedRunner(self.deploy, responses)
+        operations.runner = ClockedRunner(self.deploy, responses, clock, spend)
         operations.target_sha = "b" * 40
         if remaining is not None:
             operations.budget.deadline = clock.now + remaining
         return operations, clock
 
+    def marker(self):
+        return self.deploy.UNRECONCILED_MARKER.read_text() if self.deploy.UNRECONCILED_MARKER.exists() else None
+
+    def verbs(self, operations):
+        return [call[1:3] for call in operations.runner.calls]
+
+    @property
+    def backup_need(self):
+        d = self.deploy
+        return d.BACKUP_LIFECYCLE_SECONDS + d.MIGRATION_LIFECYCLE_SECONDS + d.SWITCH_ROLLBACK_RESERVE_SECONDS
+
+    @property
+    def migration_need(self):
+        return self.deploy.MIGRATION_LIFECYCLE_SECONDS + self.deploy.SWITCH_ROLLBACK_RESERVE_SECONDS
+
+
+class LifecycleBudgetTests(LifecycleTestCase):
+    def test_lifecycle_budgets_include_every_phase(self):
+        d = self.deploy
+        command = d.LIFECYCLE_COMMAND_TIMEOUT_SECONDS
+        self.assertEqual(
+            d.BACKUP_LIFECYCLE_SECONDS,
+            2 * command  # preflight
+            + command  # submission
+            + d.BACKUP_UNIT_START_TIMEOUT_SECONDS  # execution
+            + d.BACKUP_UNIT_STOP_TIMEOUT_SECONDS  # termination
+            + d.BACKUP_POLL_SECONDS + 2 * command  # one full observation
+            + command,  # journal result retrieval
+        )
+        self.assertEqual(d.MIGRATION_LIFECYCLE_SECONDS, command + d.MIGRATION_TIMEOUT_SECONDS + command)
+        # A full deployment still fits when the backup starts after ten minutes of earlier steps.
+        self.assertLessEqual(self.backup_need, d.HELPER_BUDGET_SECONDS - 600)
+
+    def test_insufficient_budget_before_backup_runs_nothing(self):
+        operations, _ = self.operations(systemd_responses(self.deploy, [unit_state()]), remaining=self.backup_need - 1)
+        with self.assertRaises(self.deploy.DeploymentError) as caught:
+            operations.create_backup()
+        self.assertEqual((caught.exception.stage, caught.exception.detail), ("backup", "budget"))
+        self.assertEqual(operations.runner.calls, [])
+        self.assertIsNone(self.marker())
+
+    def test_reproduced_270_second_shortened_wait_is_refused_before_starting(self):
+        # Review reproduction: 1,200 s left with 930 s reserved used to leave a 270 s backup wait.
+        self.assertEqual(self.deploy.SWITCH_ROLLBACK_RESERVE_SECONDS, 930)
+        operations, _ = self.operations(systemd_responses(self.deploy, [unit_state()]), remaining=1200)
+        with self.assertRaises(self.deploy.DeploymentError) as caught:
+            operations.create_backup()
+        self.assertEqual(caught.exception.detail, "budget")
+        self.assertEqual(operations.runner.calls, [])
+
+    def test_insufficient_budget_before_migration_runs_nothing(self):
+        operations, _ = self.operations(migration_responses(self.deploy), remaining=self.migration_need - 1)
+        with self.assertRaises(self.deploy.DeploymentError) as caught:
+            operations.migrate(self.release("b", "2"))
+        self.assertEqual(caught.exception.detail, "budget")
+        self.assertEqual(operations.runner.calls, [])
+        self.assertIsNone(self.marker())
+
+    def test_backup_with_worst_case_command_overhead_keeps_the_reserve(self):
+        # Review scenario 5: preflight, submission and final journal retrieval all take
+        # their full timeout, and the unit runs right up to its start timeout.
+        d = self.deploy
+        activating = 9  # polls of 65 s each while the unit runs
+        states = [unit_state(invocation=OLD)] + [unit_state(active="activating", invocation=NEW)] * activating
+        states.append(unit_state(invocation=NEW))
+        operations, clock = self.operations(
+            systemd_responses(d, states), remaining=self.backup_need, spend=lambda argv, timeout: timeout
+        )
+        started = clock.now
+        self.assertTrue(operations.create_backup().startswith("s3://"))
+        self.assertIsNone(self.marker())
+        self.assertLessEqual(clock.now - started, d.BACKUP_LIFECYCLE_SECONDS)
+        self.assertGreaterEqual(operations.budget.remaining(), d.MIGRATION_LIFECYCLE_SECONDS + d.SWITCH_ROLLBACK_RESERVE_SECONDS)
+        self.assertEqual(operations.runner.calls[-1][0], d.JOURNALCTL)
+
+    def test_backup_that_never_finishes_keeps_the_reserve(self):
+        d = self.deploy
+        states = [unit_state(invocation=OLD), unit_state(active="activating", invocation=NEW)]
+        operations, clock = self.operations(
+            systemd_responses(d, states), remaining=self.backup_need, spend=lambda argv, timeout: timeout
+        )
+        with self.assertRaises(d.DeploymentError) as caught:
+            operations.create_backup()
+        self.assertEqual(caught.exception.unknown_operation, "backup")
+        self.assertGreaterEqual(operations.budget.remaining(), d.MIGRATION_LIFECYCLE_SECONDS + d.SWITCH_ROLLBACK_RESERVE_SECONDS)
+
+    def test_migration_at_the_exact_budget_boundary_keeps_the_reserve(self):
+        # Review scenario 4: start with exactly the permitted budget; launch, the full
+        # 480 s wait and verification each consume their whole timeout.
+        d = self.deploy
+        operations, clock = self.operations(
+            migration_responses(d), remaining=self.migration_need, spend=lambda argv, timeout: timeout
+        )
+        operations.migrate(self.release("b", "2"))
+        self.assertEqual(operations.migration, "PASS")
+        self.assertGreaterEqual(operations.budget.remaining(), d.SWITCH_ROLLBACK_RESERVE_SECONDS)
+        operations.ensure_switch_budget()
+        # Container removal is not on the reserved path.
+        self.assertNotIn(["container", "rm"], self.verbs(operations))
+
+    def test_migration_timing_out_at_the_boundary_keeps_the_reserve(self):
+        d = self.deploy
+        operations, clock = self.operations(
+            migration_responses(d, status="running", wait=timed_out(d)),
+            remaining=self.migration_need,
+            spend=lambda argv, timeout: timeout,
+        )
+        with self.assertRaises(d.DeploymentError) as caught:
+            operations.migrate(self.release("b", "2"))
+        self.assertEqual(caught.exception.unknown_operation, "migration")
+        self.assertGreaterEqual(operations.budget.remaining(), d.SWITCH_ROLLBACK_RESERVE_SECONDS)
+
+    def test_every_lifecycle_command_is_bounded_by_its_deadline(self):
+        d = self.deploy
+        operations, _ = self.operations(migration_responses(d), spend=lambda argv, timeout: timeout)
+        operations.migrate(self.release("b", "2"))
+        self.assertEqual(
+            operations.runner.timeouts,
+            [d.LIFECYCLE_COMMAND_TIMEOUT_SECONDS, d.MIGRATION_TIMEOUT_SECONDS, d.LIFECYCLE_COMMAND_TIMEOUT_SECONDS],
+        )
+
+    def test_a_slow_launch_shortens_nothing_beyond_the_deadline(self):
+        # The wait is measured from the lifecycle's absolute deadline, not restarted after launch.
+        d = self.deploy
+        spend = {"run": 25}
+        operations, clock = self.operations(
+            migration_responses(d), spend=lambda argv, timeout: spend.get(argv[1], timeout)
+        )
+        started = clock.now
+        operations.migrate(self.release("b", "2"))
+        self.assertLessEqual(clock.now - started, d.MIGRATION_LIFECYCLE_SECONDS)
+
+
+class BackupLifecycleTests(LifecycleTestCase):
     def starts(self, operations):
         return [call for call in operations.runner.calls if call[:2] == [self.deploy.SYSTEMCTL, "start"]]
-
-    def test_insufficient_budget_refuses_before_starting(self):
-        with isolated_state(self.deploy):
-            operations, _ = self.operations(systemd_responses(self.deploy, [unit_state()]), remaining=1500)
-            with self.assertRaises(self.deploy.DeploymentError) as caught:
-                operations.create_backup()
-            self.assertEqual((caught.exception.stage, caught.exception.detail), ("backup", "budget"))
-            self.assertEqual(self.starts(operations), [])
-            self.assertFalse(self.deploy.UNRECONCILED_MARKER.exists())
-
-    def test_reproduced_270_second_shortened_wait_is_impossible(self):
-        # Review reproduction: 1,200 s left, 930 s reserved for switch and rollback.
-        # Previously the backup client waited only 270 s; now the backup is not started.
-        self.assertEqual(self.deploy.SWITCH_ROLLBACK_RESERVE_SECONDS, 930)
-        with isolated_state(self.deploy):
-            operations, _ = self.operations(systemd_responses(self.deploy, [unit_state()]), remaining=1200)
-            with self.assertRaises(self.deploy.DeploymentError) as caught:
-                operations.create_backup()
-            self.assertEqual(caught.exception.detail, "budget")
-            self.assertEqual(self.starts(operations), [])
-        self.assertNotIn("_pre_switch(BACKUP", TEMPLATE.read_text(encoding="utf-8"))
 
     def test_effective_unit_timeouts_must_match(self):
         cases = {
@@ -1336,12 +1496,13 @@ class BackupLifecycleTests(HardeningTestCase):
             "properties missing": b"",
         }
         for name, state in cases.items():
-            with self.subTest(name), isolated_state(self.deploy):
+            with self.subTest(name):
                 operations, _ = self.operations(systemd_responses(self.deploy, [state]))
                 with self.assertRaises(self.deploy.DeploymentError) as caught:
                     operations.create_backup()
-                self.assertEqual((caught.exception.stage, caught.exception.detail), ("backup-unit-config", "unit-config"))
+                self.assertEqual(caught.exception.stage, "backup-unit-config")
                 self.assertEqual(self.starts(operations), [])
+                self.assertIsNone(self.marker())
 
     def test_timespan_parser(self):
         parse = self.deploy.parse_systemd_timespan
@@ -1353,116 +1514,189 @@ class BackupLifecycleTests(HardeningTestCase):
             self.assertIsNone(parse(value))
 
     def test_successful_terminal_state_is_reconciled(self):
-        states = [
-            unit_state(start="10min"),  # verify config
-            unit_state(invocation="1" * 32),  # before start
-            unit_state(active="activating", invocation="2" * 32),
-            unit_state(invocation="2" * 32),
-        ]
-        with isolated_state(self.deploy):
-            operations, _ = self.operations(systemd_responses(self.deploy, states))
-            backup = operations.create_backup()
-            self.assertTrue(backup.startswith("s3://"))
-            self.assertFalse(self.deploy.UNRECONCILED_MARKER.exists())
+        states = [unit_state(invocation=OLD), unit_state(active="activating", invocation=NEW), unit_state(invocation=NEW)]
+        operations, _ = self.operations(systemd_responses(self.deploy, states))
+        self.assertTrue(operations.create_backup().startswith("s3://"))
+        self.assertIsNone(self.marker())
         self.assertEqual(self.starts(operations), [[self.deploy.SYSTEMCTL, "start", "--no-block", self.deploy.BACKUP_SERVICE]])
+        journal = operations.runner.calls[-1]
+        self.assertIn(f"_SYSTEMD_INVOCATION_ID={NEW}", journal)
 
     def test_failed_backup_is_terminal_and_known(self):
-        states = [unit_state(), unit_state(invocation="1" * 32), unit_state(active="failed", result="exit-code", invocation="2" * 32)]
-        with isolated_state(self.deploy):
-            operations, _ = self.operations(systemd_responses(self.deploy, states))
-            with self.assertRaises(self.deploy.DeploymentError) as caught:
-                operations.create_backup()
-            self.assertEqual(caught.exception.stage, "backup")
-            self.assertIsNone(caught.exception.unknown_operation)
-            self.assertFalse(self.deploy.UNRECONCILED_MARKER.exists())
+        states = [unit_state(invocation=OLD), unit_state(active="failed", result="exit-code", invocation=NEW)]
+        operations, _ = self.operations(systemd_responses(self.deploy, states))
+        with self.assertRaises(self.deploy.DeploymentError) as caught:
+            operations.create_backup()
+        self.assertEqual(caught.exception.stage, "backup")
+        self.assertIsNone(caught.exception.unknown_operation)
+        self.assertIsNone(self.marker())
 
     def test_client_timeout_while_service_remains_active_is_unknown(self):
-        states = [unit_state(), unit_state(invocation="1" * 32), unit_state(active="activating", invocation="2" * 32)]
-        timeout = self.deploy.DeploymentError("backup", detail="timeout")
-        with isolated_state(self.deploy):
-            operations, clock = self.operations(systemd_responses(self.deploy, states, start_error=timeout))
-            started = clock.now
-            with self.assertRaises(self.deploy.DeploymentError) as caught:
-                operations.create_backup()
-            self.assertEqual(caught.exception.unknown_operation, "backup")
-            self.assertEqual(caught.exception.detail, "outcome-unknown")
-            # Waited the full start + stop + reconciliation allowance, not a shortened one.
-            self.assertGreaterEqual(clock.now - started, 600 + 30 + 60)
-            marker = self.deploy.UNRECONCILED_MARKER.read_text()
-            self.assertIn("operation=backup", marker)
-            self.assertIn("target-sha=" + "b" * 40, marker)
+        states = [unit_state(invocation=OLD), unit_state(active="activating", invocation=NEW)]
+        operations, clock = self.operations(
+            systemd_responses(self.deploy, states, start_error=self.deploy.DeploymentError("backup", detail="timeout"))
+        )
+        started = clock.now
+        with self.assertRaises(self.deploy.DeploymentError) as caught:
+            operations.create_backup()
+        self.assertEqual((caught.exception.unknown_operation, caught.exception.detail), ("backup", "outcome-unknown"))
+        # Waited through execution and termination, not a shortened window.
+        self.assertGreaterEqual(clock.now - started, 600 + 30)
+        self.assertIn("operation=backup", self.marker())
+        self.assertIn("target-sha=" + "b" * 40, self.marker())
+        self.assertIn(f"reference={OLD}", self.marker())
+
+    def test_completion_without_a_new_invocation_id_is_not_cleared(self):
+        # Review scenario 3: the unit is inactive again but its InvocationID never changed,
+        # so there is no evidence that the requested run happened or finished.
+        states = [unit_state(invocation=OLD), unit_state(invocation=OLD)]
+        operations, clock = self.operations(systemd_responses(self.deploy, states))
+        with self.assertRaises(self.deploy.DeploymentError) as caught:
+            operations.create_backup()
+        self.assertEqual(caught.exception.unknown_operation, "backup")
+        self.assertIn("operation=backup", self.marker())
+        self.assertNotIn([self.deploy.JOURNALCTL], [call[:1] for call in operations.runner.calls])
+
+    def test_observation_failures_are_never_terminal(self):
+        states = [unit_state(invocation=OLD)]
+        responses = systemd_responses(self.deploy, states)
+        calls = {"show": 0}
+
+        def show(argv):
+            calls["show"] += 1
+            if calls["show"] == 1:
+                return completed(argv, stdout=unit_state(invocation=OLD))
+            return completed(argv, returncode=1, stderr=b"Failed to connect to bus: Connection refused\n")
+
+        responses[0] = ([self.deploy.SYSTEMCTL, "show"], show)
+        operations, _ = self.operations(responses)
+        with self.assertRaises(self.deploy.DeploymentError) as caught:
+            operations.create_backup()
+        self.assertEqual(caught.exception.unknown_operation, "backup")
+        self.assertIsNotNone(self.marker())
 
     def test_concurrent_backup_is_refused(self):
         for state, queued in ((unit_state(active="activating"), False), (unit_state(), True)):
-            with self.subTest(state=state, queued=queued), isolated_state(self.deploy):
-                operations, _ = self.operations(systemd_responses(self.deploy, [unit_state(), state], queued=lambda q=queued: q))
+            with self.subTest(state=state, queued=queued):
+                operations, _ = self.operations(systemd_responses(self.deploy, [state], queued=lambda q=queued: q))
                 with self.assertRaises(self.deploy.DeploymentError) as caught:
                     operations.create_backup()
                 self.assertEqual(caught.exception.stage, "backup-concurrent")
                 self.assertEqual(self.starts(operations), [])
+                self.assertIsNone(self.marker())
 
 
-class MigrationLifecycleTests(HardeningTestCase):
-    def operations(self, responses, remaining=None):
-        operations = self.deploy.ProductionOperations()
-        operations.runner = ScriptedRunner(self.deploy, responses)
-        if remaining is not None:
-            operations.budget.deadline = time.monotonic() + remaining
-        return operations
-
-    def test_insufficient_budget_refuses_before_starting(self):
-        with isolated_state(self.deploy):
-            operations = self.operations(migration_responses(self.deploy, status="exited", exit_code=0), remaining=1200)
-            with self.assertRaises(self.deploy.DeploymentError) as caught:
-                operations.migrate(self.release("b", "2"))
-            self.assertEqual(caught.exception.detail, "budget")
-            self.assertEqual(operations.runner.calls, [])
-
-    def test_successful_migration_is_reconciled_and_removed(self):
-        with isolated_state(self.deploy):
-            operations = self.operations(migration_responses(self.deploy, status="exited", exit_code=0))
+class MigrationLifecycleTests(LifecycleTestCase):
+    def migrate(self, responses):
+        operations, _ = self.operations(responses)
+        with self.assertRaises(self.deploy.DeploymentError) as caught:
             operations.migrate(self.release("b", "2"))
-            self.assertEqual(operations.migration, "PASS")
-            self.assertFalse(self.deploy.UNRECONCILED_MARKER.exists())
-        verbs = [call[1:3] for call in operations.runner.calls]
-        self.assertEqual(verbs, [["run", "--detach"], ["container", "wait"], ["container", "inspect"], ["container", "rm"]])
+        return operations, caught.exception
+
+    def assert_unknown(self, operations, error):
+        self.assertEqual((error.unknown_operation, error.detail), ("migration", "outcome-unknown"))
+        self.assertIn("operation=migration", self.marker())
+        self.assertRegex(self.marker(), r"reference=personalhub-migration-bbbbbbbbbbbb-\d+")
+        for verb in self.verbs(operations):
+            self.assertNotIn(verb, (["container", "stop"], ["container", "kill"], ["container", "rm"]))
+        self.assertNotEqual(operations.migration, "PASS")
+
+    def test_successful_migration_is_reconciled_and_removed_after_the_release(self):
+        operations, _ = self.operations(migration_responses(self.deploy))
+        operations.migrate(self.release("b", "2"))
+        self.assertEqual(operations.migration, "PASS")
+        self.assertIsNone(self.marker())
+        self.assertEqual(self.verbs(operations), [["run", "--detach"], ["container", "wait"], ["container", "inspect"]])
         run = operations.runner.calls[0]
         self.assertIn(self.deploy.MIGRATION_LABEL, run)
         self.assertNotIn("--rm", run)
+        operations.remove_migration_container()
+        self.assertEqual(operations.runner.calls[-1][1:3], ["container", "rm"])
+
+    def test_deploy_transaction_removes_the_container_only_after_a_healthy_release(self):
+        operations = FakeOperations(self.deploy)
+        order = []
+        operations.remove_migration_container = lambda: order.append(list(operations.events))
+        self.deploy.deploy_transaction("b" * 40, operations)
+        self.assertIn("health", " ".join(order[0]))
+        self.assertFalse(any(event.startswith("record") for event in order[0]))
 
     def test_failed_migration_is_terminal_and_known(self):
-        with isolated_state(self.deploy):
-            operations = self.operations(migration_responses(self.deploy, status="exited", exit_code=1))
-            with self.assertRaises(self.deploy.DeploymentError) as caught:
-                operations.migrate(self.release("b", "2"))
-            self.assertIsNone(caught.exception.unknown_operation)
-            self.assertFalse(self.deploy.UNRECONCILED_MARKER.exists())
+        operations, error = self.migrate(migration_responses(self.deploy, exit_code=1))
+        self.assertIsNone(error.unknown_operation)
+        self.assertIsNone(self.marker())
 
     def test_client_timeout_while_container_remains_active_is_unknown(self):
-        with isolated_state(self.deploy):
-            operations = self.operations(
-                migration_responses(self.deploy, status="running", exit_code=0, wait_timeout=True)
-            )
-            with self.assertRaises(self.deploy.DeploymentError) as caught:
-                operations.migrate(self.release("b", "2"))
-            self.assertEqual(caught.exception.unknown_operation, "migration")
-            marker = self.deploy.UNRECONCILED_MARKER.read_text()
-            self.assertIn("operation=migration", marker)
-            self.assertRegex(marker, r"reference=personalhub-migration-bbbbbbbbbbbb-\d+")
-        # The container is never stopped or removed and nothing else touches the database.
-        for call in operations.runner.calls:
-            self.assertNotIn(call[1:3], (["container", "stop"], ["container", "kill"], ["container", "rm"]))
-        self.assertNotEqual(operations.migration, "PASS")
+        operations, error = self.migrate(
+            migration_responses(self.deploy, status="running", wait=timed_out(self.deploy))
+        )
+        self.assert_unknown(operations, error)
 
-    def test_launch_failure_with_no_container_is_known(self):
-        with isolated_state(self.deploy):
-            operations = self.operations(
-                migration_responses(self.deploy, status="exited", exit_code=0, run_error=True, exists=False)
+    def test_docker_run_timeout_then_daemon_unreachable_is_unknown(self):
+        # Review scenario 1.
+        operations, error = self.migrate(
+            migration_responses(self.deploy, run=timed_out(self.deploy), inspect=DAEMON_DOWN)
+        )
+        self.assert_unknown(operations, error)
+        self.assertNotIn(["container", "wait"], self.verbs(operations))
+
+    def test_docker_run_timeout_then_confirmed_absence_is_still_unknown(self):
+        # The daemon may still be creating the container the timed-out client asked for.
+        operations, error = self.migrate(
+            migration_responses(self.deploy, run=timed_out(self.deploy), inspect=lambda argv: no_such_container(argv[-1]))
+        )
+        self.assert_unknown(operations, error)
+
+    def test_refused_launch_then_daemon_unreachable_is_unknown(self):
+        operations, error = self.migrate(
+            migration_responses(self.deploy, run=completed(returncode=125, stderr=b"docker: error\n"), inspect=DAEMON_DOWN)
+        )
+        self.assert_unknown(operations, error)
+
+    def test_refused_launch_with_confirmed_absence_is_known(self):
+        operations, error = self.migrate(
+            migration_responses(
+                self.deploy,
+                run=completed(returncode=125, stderr=b"docker: Error response from daemon: Conflict.\n"),
+                inspect=lambda argv: no_such_container(argv[-1]),
             )
-            with self.assertRaises(self.deploy.DeploymentError) as caught:
-                operations.migrate(self.release("b", "2"))
-            self.assertIsNone(caught.exception.unknown_operation)
-            self.assertFalse(self.deploy.UNRECONCILED_MARKER.exists())
+        )
+        self.assertIsNone(error.unknown_operation)
+        self.assertIsNone(self.marker())
+
+    def test_unexecutable_client_is_known(self):
+        operations, error = self.migrate(
+            migration_responses(self.deploy, run=lambda argv: self.deploy.DeploymentError("migration", detail="launch"))
+        )
+        self.assertEqual((error.detail, error.unknown_operation), ("launch", None))
+        self.assertIsNone(self.marker())
+
+    def test_container_gone_after_an_accepted_launch_is_unknown(self):
+        operations, error = self.migrate(
+            migration_responses(self.deploy, inspect=lambda argv: no_such_container(argv[-1]))
+        )
+        self.assert_unknown(operations, error)
+
+    def test_inconclusive_inspection_is_unknown(self):
+        cases = {
+            "inspect timeout": timed_out(self.deploy),
+            "unparseable output": completed(stdout=b"not json"),
+            "other error": completed(returncode=1, stderr=b"Error response from daemon: i/o timeout\n"),
+            "absence of a different name": completed(returncode=1, stderr=b"Error: No such container: other\n"),
+        }
+        for name, inspect in cases.items():
+            with self.subTest(name):
+                self.deploy.UNRECONCILED_MARKER.unlink(missing_ok=True)
+                operations, error = self.migrate(migration_responses(self.deploy, inspect=inspect))
+                self.assert_unknown(operations, error)
+        with self.subTest("uncorrelated label"):
+            self.deploy.UNRECONCILED_MARKER.unlink(missing_ok=True)
+            operations, error = self.migrate(migration_responses(self.deploy, label="other"))
+            self.assert_unknown(operations, error)
+        with self.subTest("created but never started"):
+            self.deploy.UNRECONCILED_MARKER.unlink(missing_ok=True)
+            operations, error = self.migrate(migration_responses(self.deploy, status="created"))
+            self.assert_unknown(operations, error)
 
     def test_unknown_migration_stops_the_transaction_before_switching(self):
         operations = FakeOperations(self.deploy)
@@ -1482,52 +1716,72 @@ class MigrationLifecycleTests(HardeningTestCase):
         self.assertIn("app-health=NOT_SWITCHED", lines)
 
 
-class UnreconciledRetryTests(HardeningTestCase):
+class UnreconciledPersistenceTests(LifecycleTestCase):
     def quiet(self, function, *args, **kwargs):
         with mock.patch("sys.stdout") as out, mock.patch("sys.stderr") as err:
             code = function(*args, **kwargs)
         printed = "".join(c.args[0] for c in out.write.call_args_list + err.write.call_args_list if c.args)
         return code, printed
 
-    def test_retry_after_unknown_outcome_is_refused_before_any_action(self):
-        with isolated_state(self.deploy):
-            self.deploy.STATE_DIR.mkdir()
-            self.deploy.UNRECONCILED_MARKER.write_text("operation=migration\ntarget-sha=" + "b" * 40 + "\nreference=x\n")
-            runner = ScriptedRunner(self.deploy, [])
-            operations = self.deploy.ProductionOperations()
-            operations.runner = runner
-            with self.assertRaises(self.deploy.DeploymentError) as caught:
-                self.deploy.deploy_transaction("b" * 40, operations)
-            self.assertEqual((caught.exception.stage, caught.exception.detail), ("unreconciled-operation", "outcome-unknown"))
-            self.assertEqual(runner.calls, [])
+    def test_unknown_state_persists_across_helper_exit_and_the_next_invocation(self):
+        # Review scenario 6: one helper run leaves UNKNOWN; a later, separate run is refused.
+        first, _ = self.operations(migration_responses(self.deploy, status="running", wait=timed_out(self.deploy)))
+        with self.assertRaises(self.deploy.DeploymentError):
+            first.migrate(self.release("b", "2"))
+        del first
 
-            # The same through the command line, after the earlier run released its lock.
-            with mock.patch.object(self.deploy.os, "geteuid", return_value=0), \
-                    mock.patch.object(sys, "argv", ["personalhub-deploy", "b" * 40]):
-                code, printed = self.quiet(self.deploy.main)
-            self.assertEqual(code, 1)
-            self.assertIn("failed-stage=unreconciled-operation", printed)
+        second, _ = self.operations([])
+        with self.assertRaises(self.deploy.DeploymentError) as caught:
+            self.deploy.deploy_transaction("c" * 40, second)
+        self.assertEqual((caught.exception.stage, caught.exception.detail), ("unreconciled-operation", "outcome-unknown"))
+        self.assertEqual(second.runner.calls, [])
 
-    def test_running_migration_container_blocks_a_new_deployment(self):
-        with isolated_state(self.deploy):
-            runner = ScriptedRunner(self.deploy, [([self.deploy.DOCKER, "container", "ls"], completed(stdout=b"abc\n"))])
-            operations = self.deploy.ProductionOperations()
-            operations.runner = runner
+        with mock.patch.object(self.deploy.os, "geteuid", return_value=0), mock.patch.object(
+            sys, "argv", ["personalhub-deploy", "c" * 40]
+        ):
+            code, printed = self.quiet(self.deploy.main)
+        self.assertEqual(code, 1)
+        self.assertIn("failed-stage=unreconciled-operation", printed)
+        self.assertIsNotNone(self.marker())
+
+    def test_an_unreadable_marker_still_blocks(self):
+        operations, _ = self.operations([])
+        with mock.patch.object(self.deploy.os, "lstat", side_effect=PermissionError):
             with self.assertRaises(self.deploy.DeploymentError) as caught:
                 operations.require_reconciled()
-            self.assertEqual(caught.exception.stage, "unreconciled-operation")
-            self.assertIn("label=" + self.deploy.MIGRATION_LABEL, runner.calls[0])
+        self.assertEqual(caught.exception.stage, "unreconciled-operation")
+        self.assertEqual(operations.runner.calls, [])
+
+    def test_running_migration_container_blocks_a_new_deployment(self):
+        operations, _ = self.operations([([self.deploy.DOCKER, "container", "ls"], completed(stdout=b"abc\n"))])
+        with self.assertRaises(self.deploy.DeploymentError) as caught:
+            operations.require_reconciled()
+        self.assertEqual(caught.exception.stage, "unreconciled-operation")
+        self.assertIn("label=" + self.deploy.MIGRATION_LABEL, operations.runner.calls[0])
+
+    def test_unreachable_docker_blocks_a_new_deployment(self):
+        operations, _ = self.operations([([self.deploy.DOCKER, "container", "ls"], DAEMON_DOWN)])
+        with self.assertRaises(self.deploy.DeploymentError) as caught:
+            operations.require_reconciled()
+        self.assertEqual(caught.exception.stage, "unreconciled-operation")
 
     def test_operator_modes_are_refused_while_unreconciled(self):
-        with isolated_state(self.deploy):
-            self.deploy.STATE_DIR.mkdir()
-            self.deploy.UNRECONCILED_MARKER.write_text("operation=backup\nreference=none\n")
-            with mock.patch.object(self.deploy, "ProductionOperations") as factory:
-                factory.return_value.require_reconciled.side_effect = self.deploy.DeploymentError("unreconciled-operation")
-                self.assertEqual(self.quiet(self.deploy.prune_main, True)[0], 1)
-                self.assertEqual(self.quiet(self.deploy.record_main, "b" * 40, "sha256:" + "1" * 64)[0], 1)
-                factory.return_value.cleanup_obsolete_images.assert_not_called()
-                factory.return_value.record_operator_previous_release.assert_not_called()
+        self.deploy.STATE_DIR.mkdir()
+        self.deploy.UNRECONCILED_MARKER.write_text("operation=backup\nreference=none\n")
+        with mock.patch.object(self.deploy, "ProductionOperations") as factory:
+            factory.return_value.require_reconciled.side_effect = self.deploy.DeploymentError("unreconciled-operation")
+            self.assertEqual(self.quiet(self.deploy.prune_main, True)[0], 1)
+            self.assertEqual(self.quiet(self.deploy.record_main, "b" * 40, "sha256:" + "1" * 64)[0], 1)
+            factory.return_value.cleanup_obsolete_images.assert_not_called()
+            factory.return_value.record_operator_previous_release.assert_not_called()
+
+
+class ReconcileTests(LifecycleTestCase):
+    NAME = "personalhub-migration-bbbbbbbbbbbb-1764800000"
+
+    def write(self, text):
+        self.deploy.STATE_DIR.mkdir(exist_ok=True)
+        self.deploy.UNRECONCILED_MARKER.write_text(text)
 
     def reconcile(self, responses, *, clear):
         runner = ScriptedRunner(self.deploy, responses)
@@ -1538,41 +1792,78 @@ class UnreconciledRetryTests(HardeningTestCase):
                 super().__init__()
                 inner.runner = runner
 
-        with mock.patch.object(self.deploy, "ProductionOperations", Operations):
-            return self.quiet(self.deploy.reconcile_main, clear=clear)
+        with mock.patch.object(self.deploy, "ProductionOperations", Operations), mock.patch(
+            "sys.stdout"
+        ) as out, mock.patch("sys.stderr") as err:
+            code = self.deploy.reconcile_main(clear=clear)
+        printed = "".join(c.args[0] for c in out.write.call_args_list + err.write.call_args_list if c.args)
+        return code, printed
 
-    def test_reconcile_clears_only_after_a_verified_terminal_state(self):
-        with isolated_state(self.deploy):
-            self.deploy.STATE_DIR.mkdir()
-            name = "personalhub-migration-bbbbbbbbbbbb-1764800000"
-            self.deploy.UNRECONCILED_MARKER.write_text(f"operation=migration\nreference={name}\n")
+    def test_reconcile_clear_is_refused_while_docker_is_unreachable(self):
+        # Review scenario 2.
+        self.write(f"operation=migration\nreference={self.NAME}\n")
+        code, printed = self.reconcile(migration_responses(self.deploy, inspect=DAEMON_DOWN), clear=True)
+        self.assertEqual(code, 1)
+        self.assertIn("migration-state=observation-failed", printed)
+        self.assertIn("operation-terminal=NO", printed)
+        self.assertIsNotNone(self.marker())
 
-            code, printed = self.reconcile(migration_responses(self.deploy, status="running", exit_code=0), clear=True)
-            self.assertEqual(code, 1)
-            self.assertIn("operation-terminal=NO", printed)
-            self.assertTrue(self.deploy.UNRECONCILED_MARKER.exists())
+    def test_reconcile_never_clears_inconclusive_migration_evidence(self):
+        self.write(f"operation=migration\nreference={self.NAME}\n")
+        for name, responses in {
+            "running": migration_responses(self.deploy, status="running"),
+            "created, never started": migration_responses(self.deploy, status="created"),
+            "absent": migration_responses(self.deploy, inspect=lambda argv: no_such_container(argv[-1])),
+            "inspect timeout": migration_responses(self.deploy, inspect=timed_out(self.deploy)),
+            "uncorrelated label": migration_responses(self.deploy, label="other"),
+        }.items():
+            with self.subTest(name):
+                code, printed = self.reconcile(responses, clear=True)
+                self.assertEqual(code, 1)
+                self.assertIn("operator-reconciliation=REQUIRED", printed)
+                self.assertIsNotNone(self.marker())
 
-            code, printed = self.reconcile(migration_responses(self.deploy, status="exited", exit_code=0), clear=False)
-            self.assertEqual(code, 0)
-            self.assertIn("database-review=REQUIRED", printed)
-            self.assertTrue(self.deploy.UNRECONCILED_MARKER.exists())
+    def test_confirmed_terminal_migration_allows_safe_reconciliation(self):
+        # Review scenario 7.
+        self.write(f"operation=migration\nreference={self.NAME}\n")
+        code, printed = self.reconcile(migration_responses(self.deploy, exit_code=0), clear=False)
+        self.assertEqual(code, 0)
+        self.assertIn("database-review=REQUIRED", printed)
+        self.assertIn("migration-exit-code=0", printed)
+        self.assertIsNotNone(self.marker())
+        code, printed = self.reconcile(migration_responses(self.deploy, exit_code=0), clear=True)
+        self.assertEqual(code, 0)
+        self.assertIn("reconcile=CLEARED", printed)
+        self.assertIsNone(self.marker())
 
-            code, printed = self.reconcile(migration_responses(self.deploy, status="exited", exit_code=0), clear=True)
-            self.assertEqual(code, 0)
-            self.assertIn("reconcile=CLEARED", printed)
-            self.assertFalse(self.deploy.UNRECONCILED_MARKER.exists())
+    def test_backup_reconcile_requires_a_new_terminal_invocation(self):
+        self.write(f"operation=backup\nreference={OLD}\n")
+        for name, responses in {
+            "still running": systemd_responses(self.deploy, [unit_state(active="activating", invocation=NEW)]),
+            "job still queued": systemd_responses(self.deploy, [unit_state(invocation=NEW)], queued=lambda: True),
+            "same invocation": systemd_responses(self.deploy, [unit_state(invocation=OLD)]),
+            "systemd unreachable": systemd_responses(
+                self.deploy, [unit_state()], show_error=completed(returncode=1, stderr=b"Failed to connect to bus\n")
+            ),
+        }.items():
+            with self.subTest(name):
+                code, _ = self.reconcile(responses, clear=True)
+                self.assertEqual(code, 1)
+                self.assertIsNotNone(self.marker())
+        code, printed = self.reconcile(
+            systemd_responses(self.deploy, [unit_state(active="failed", result="timeout", invocation=NEW)]), clear=True
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("backup-result=timeout", printed)
+        self.assertIsNone(self.marker())
 
-    def test_reconcile_backup_waits_for_terminal_unit_state(self):
-        with isolated_state(self.deploy):
-            self.deploy.STATE_DIR.mkdir()
-            self.deploy.UNRECONCILED_MARKER.write_text("operation=backup\nreference=none\n")
-            code, _ = self.reconcile(systemd_responses(self.deploy, [unit_state(active="activating")]), clear=True)
-            self.assertEqual(code, 1)
-            self.assertTrue(self.deploy.UNRECONCILED_MARKER.exists())
-            code, printed = self.reconcile(systemd_responses(self.deploy, [unit_state(active="failed", result="timeout")]), clear=True)
-            self.assertEqual(code, 0)
-            self.assertIn("backup-result=timeout", printed)
-            self.assertFalse(self.deploy.UNRECONCILED_MARKER.exists())
+    def test_invalid_or_unreadable_marker_is_never_cleared(self):
+        for text in ("operation=other\n", "operation=migration\nreference=../../etc\n", "garbage"):
+            with self.subTest(text):
+                self.write(text)
+                code, printed = self.reconcile([], clear=True)
+                self.assertEqual(code, 1)
+                self.assertIsNotNone(self.marker())
 
 
 class ScopedInstallTests(HardeningTestCase):

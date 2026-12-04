@@ -106,6 +106,9 @@ class FakeOperations:
     def verify_rollback_health(self):
         self.events.append("rollback-health")
 
+    def remove_migration_container(self):
+        pass  # Best effort after the release; not part of the recorded sequence.
+
     def record_retained_releases(self, current, previous):
         self.events.append(f"record:{current.sha}:{previous.sha}")
         if self.fail_record:

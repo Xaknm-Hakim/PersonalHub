@@ -106,31 +106,36 @@ Before this change, a pull failure was reported as `app-health=FAIL stage=candid
 
 Every command the helper runs has a timeout, and the whole run is bounded:
 
-| Budget                      | Value                                                                                                  |
-| --------------------------- | ------------------------------------------------------------------------------------------------------ |
-| Helper run                  | 2,900 s                                                                                                |
-| Image pull                  | up to 600 s                                                                                            |
-| Pre-migration backup        | 690 s allowance: unit `TimeoutStartSec=10min` + `TimeoutStopSec=30s` + 60 s to observe the final state |
-| Migration                   | 540 s allowance: 480 s container wait + 60 s to observe the final state                                |
-| App recreate / health wait  | 180 s / 180 s each, for the switch and again for a rollback                                            |
-| Switch-and-rollback reserve | 930 s, kept back before every pre-switch step                                                          |
-| Image cleanup command       | 60 s each, only from time left in the helper budget                                                    |
-| SSM delivery (workflow)     | 120 s                                                                                                  |
-| SSM execution (Terraform)   | 3,600 s                                                                                                |
-| GitHub polling              | 3,200 s (delivery + helper budget + 180 s), credentials 3,600 s, job 70 min                            |
+| Budget                      | Value                                                                                                      |
+| --------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| Helper run                  | 2,900 s                                                                                                    |
+| Image pull                  | up to 600 s                                                                                                |
+| Backup lifecycle            | 815 s: preflight 60 + submit 30 + `TimeoutStartSec=10min` + `TimeoutStopSec=30s` + observe 65 + journal 30 |
+| Migration lifecycle         | 540 s: launch 30 + container wait 480 + terminal-state inspect 30                                          |
+| App recreate / health wait  | 180 s / 180 s each, for the switch and again for a rollback                                                |
+| Switch-and-rollback reserve | 930 s, kept back before every pre-switch step                                                              |
+| Image cleanup command       | 60 s each, only from time left in the helper budget                                                        |
+| SSM delivery (workflow)     | 120 s                                                                                                      |
+| SSM execution (Terraform)   | 3,600 s                                                                                                    |
+| GitHub polling              | 3,200 s (delivery + helper budget + 180 s), credentials 3,600 s, job 70 min                                |
 
-The backup and the migration are started only when the time left covers their whole allowance, the migration allowance (for the backup) and the switch-and-rollback reserve. Otherwise they are not started at all (`failure-detail=budget`); their waits are never shortened to fit. A backup needs 690 + 540 + 930 = 2,160 s left, which a run that starts promptly has. Other pre-switch commands that would eat into the reserve are also refused, and the switch itself is refused without the reserve (`failed-stage=switch-budget`). The workflow treats SSM `Cancelling` as still running, prints the SSM command ID at submission, and writes it to the job summary.
+The backup and the migration are started only when the time left covers their whole lifecycle, the migration lifecycle (for the backup) and the switch-and-rollback reserve. Otherwise they are not started at all (`failure-detail=budget`). Each lifecycle then runs against one absolute deadline fixed before its first command; every command inside it, including the preflight reads, submission, observation and the journal read, is bounded by that deadline, so nothing restarts its own clock after submission and the reserve is never consumed. A backup needs 815 + 540 + 930 = 2,285 s left, which a run that starts promptly has. Removing the finished migration container happens only after a healthy release, outside the reserved path. Other pre-switch commands that would eat into the reserve are also refused, and the switch itself is refused without the reserve (`failed-stage=switch-budget`). The workflow treats SSM `Cancelling` as still running, prints the SSM command ID at submission, and writes it to the job summary.
 
 ### Backup and migration lifecycle
 
-Before it starts the backup or the migration, the helper writes `/var/lib/personalhub-deploy/unreconciled-operation` (operation, target SHA, reference, start time). It clears that marker only after it has observed a terminal state:
+Before it starts the backup or the migration, the helper writes `/var/lib/personalhub-deploy/unreconciled-operation` (operation, target SHA, reference, start time). Two rules govern that marker:
 
-- **Backup.** The helper first reads the unit's effective `TimeoutStartUSec`, `TimeoutStopUSec` and `NeedDaemonReload` with `systemctl show` and refuses to start (`failed-stage=backup-unit-config`, `failure-detail=unit-config`) unless they are exactly `10min`, `30s` and `no`. It refuses if a backup is already running or queued (`failed-stage=backup-concurrent`). It then starts the unit with `systemctl start --no-block` and polls the unit's `ActiveState`, `Result` and `InvocationID` and the systemd job queue. The result of the `systemctl` client itself is never taken as the outcome. Terminal means a new invocation that is `inactive` or `failed` with no queued job.
-- **Migration.** `prisma migrate deploy` runs in a detached, named container labelled `com.personalhub.role=migration` (never `--rm`). The helper waits for it with `docker container wait` and then inspects its state. Terminal means `exited` with an integer exit code; the container is then removed. The helper never stops or kills a migration container.
+- **Unknown is not absent.** Every observation is classified as terminal, active, absent or observation-failed. A command that fails, times out or returns something unrecognised (Docker or systemd unreachable, a timed-out client, unparseable output) is an observation failure, and an observation failure is never taken to mean "finished" or "absent".
+- **The marker is cleared only on correlated evidence** that this operation's own run reached a terminal state. Anything less keeps the marker and reports UNKNOWN.
 
-If the allowance runs out before a terminal state is seen, or a client call times out while the unit or container is still active, the run fails with `operation-outcome=UNKNOWN` and `unreconciled-operation=backup|migration`, and the marker stays. Nothing after it runs: no migration after an unknown backup, no switch after an unknown migration, and the database is never restored or changed automatically.
+For each operation:
 
-While the marker exists, or while any container labelled `com.personalhub.role=migration` is running, every new deployment, `--prune-obsolete-images` and `--record-previous-release` is refused with `failed-stage=unreconciled-operation`. That check runs under the deployment lock, so releasing the lock cannot let a second run overlap an operation that is still going.
+- **Backup.** The helper reads the unit's effective `TimeoutStartUSec`, `TimeoutStopUSec` and `NeedDaemonReload` with `systemctl show` and refuses to start (`failed-stage=backup-unit-config`) unless they are exactly `10min`, `30s` and `no`. It refuses if a backup is already running or queued (`failed-stage=backup-concurrent`). It records the unit's current `InvocationID` in the marker, starts the unit with `systemctl start --no-block` and polls `ActiveState`, `Result`, `InvocationID` and the systemd job queue. The `systemctl` client's own result is never the outcome. Terminal means a **new** `InvocationID` with the unit `inactive` or `failed` and no queued job (systemd never runs the unit twice at once, so a later invocation also proves this one ended). An unchanged `InvocationID` is unconfirmed and stays UNKNOWN.
+- **Migration.** `prisma migrate deploy` runs in a detached container named `personalhub-migration-<sha12>-<time>` and labelled `com.personalhub.role=migration` (never `--rm`). The helper waits with `docker container wait` and then inspects that container. Terminal means the labelled container is `exited` with an integer exit code. The container is confirmed absent only by Docker's own `No such container: <name>` answer, and absence clears the marker only when the `docker run` client finished and was refused. After a timed-out `docker run` (the daemon may still be creating the container) or an accepted launch whose container has disappeared, the outcome is UNKNOWN. A container that is created but never started, running, or otherwise not exited is UNKNOWN. The helper never stops or kills a migration container.
+
+On UNKNOWN the run fails with `operation-outcome=UNKNOWN` and `unreconciled-operation=backup|migration`, and the marker stays. Nothing after it runs: no migration after an unknown backup, no switch after an unknown migration, and the database is never restored or changed automatically.
+
+While the marker exists (or cannot be checked), or while any container labelled `com.personalhub.role=migration` is running, or while Docker cannot be asked, every new deployment, `--prune-obsolete-images` and `--record-previous-release` is refused with `failed-stage=unreconciled-operation`. The marker lives on disk, so this survives helper exits and reboots, and the check runs under the deployment lock, so releasing the lock cannot let a second run overlap an operation that is still going.
 
 To reconcile, on the host:
 
@@ -138,13 +143,13 @@ To reconcile, on the host:
 sudo /usr/local/sbin/personalhub-deploy --reconcile
 ```
 
-It prints the recorded operation and its current state (`operation-terminal=YES|NO`). For a backup it shows the unit's `ActiveState` and `Result`. For a migration it shows the container's state and exit code and prints `database-review=REQUIRED`: before clearing, check `_prisma_migrations` (read-only) to confirm which migrations were applied, and decide by hand whether anything needs to be done. Once the operation is terminal and reviewed:
+It prints the recorded operation, what it observed (`backup-state=` or `migration-state=`: `terminal`, `exited`, `active`, `unconfirmed`, `absent` or `observation-failed`) and `operation-terminal=YES|NO`. For a migration it also prints the exit code and `database-review=REQUIRED`: before clearing, check `_prisma_migrations` (read-only) to confirm which migrations were applied, and decide by hand whether anything needs to be done. Once the operation is confirmed terminal and reviewed:
 
 ```text
 sudo /usr/local/sbin/personalhub-deploy --reconcile --clear
 ```
 
-`--clear` removes the marker only when the operation is terminal; while it is still running it exits non-zero and keeps the marker. After clearing a migration, remove its exited container with `docker container rm <reference>` if it is still present.
+`--clear` applies the same rules as the deployment: it removes the marker only on a confirmed terminal state of the recorded run, and refuses (`operator-reconciliation=REQUIRED`, exit 1) when the evidence is inconclusive: Docker or systemd unreachable, a container that is absent or was never started, an unchanged `InvocationID`, or an unreadable marker. In those cases the operator decides, after checking `_prisma_migrations`, the backup bucket and the journal, and removes `/var/lib/personalhub-deploy/unreconciled-operation` by hand once satisfied. After clearing a migration, remove its exited container with `docker container rm <reference>` if it is still present.
 
 ### Unknown deployment outcome
 
