@@ -16,6 +16,7 @@ from typing import NamedTuple, Protocol
 
 AWS = "/usr/local/bin/aws"
 COMPOSE = "/usr/local/sbin/personalhub-compose"
+CONTAINERD = "/usr/bin/containerd"
 CURL = "/usr/bin/curl"
 DOCKER = "/usr/bin/docker"
 ECR_LOGIN = "/usr/local/sbin/personalhub-ecr-login"
@@ -28,8 +29,17 @@ IMAGE_REPOSITORY = f"{ECR_REGISTRY}/{ECR_REPOSITORY}"
 EXPECTED_SOURCE = "https://github.com/Xaknm-Hakim/PersonalHub"
 RELEASE_ENV = Path("{{ personalhub_config_root }}/release.env")
 RUNTIME_ENV = Path("{{ personalhub_config_root }}/runtime.env")
+PREVIOUS_RELEASE_ENV = Path("{{ personalhub_config_root }}/previous-release.env")
 COMPOSE_FILE = Path("{{ personalhub_root }}/compose/compose.production.yml")
+BACKUP_WORK_ROOT = "{{ personalhub_backup_work_root }}"
 LOCK_FILE = Path("/run/lock/personalhub-deploy.lock")
+# Written before a backup or migration starts and removed only after its
+# terminal state is verified. While it exists every deployment, cleanup, and
+# record attempt is refused, even after the lock is released or the helper was
+# killed, until an operator reconciles with --reconcile.
+STATE_DIR = Path("/var/lib/personalhub-deploy")
+UNRECONCILED_MARKER = STATE_DIR / "unreconciled-operation"
+MIGRATION_LABEL = "com.personalhub.role=migration"
 BACKUP_SERVICE = "personalhub-postgres-backup.service"
 BACKUP_URI_PATTERN = re.compile(
     r"^s3://{{ personalhub_backup_bucket }}/{{ personalhub_backup_prefix }}/"
@@ -37,10 +47,139 @@ BACKUP_URI_PATTERN = re.compile(
 )
 SHA_PATTERN = re.compile(r"^[0-9a-f]{40}$")
 DIGEST_PATTERN = re.compile(r"^sha256:[0-9a-f]{64}$")
+IMAGE_ID_PATTERN = re.compile(r"^sha256:[0-9a-f]{64}$")
 CONTAINER_ID_PATTERN = re.compile(r"^[0-9a-f]{64}$")
+INVOCATION_ID_PATTERN = re.compile(r"^[0-9a-f]{32}$")
 PUBLIC_HEALTH_URL = "https://personalhub.studexhub.com/api/health"
+RELEASE_KEY = "PERSONALHUB_IMAGE"
+PREVIOUS_RELEASE_KEY = "PERSONALHUB_PREVIOUS_IMAGE"
+
+# ---------------------------------------------------------------------------
+# Time budgets. Every subprocess has a timeout. The whole helper must finish
+# inside HELPER_BUDGET_SECONDS, which is below the SSM document's 3600-second
+# execution timeout, and the GitHub workflow polls for SSM delivery + this
+# budget + a margin (see tests/test_personalhub_deploy_hardening.py).
+# Before every pre-switch command the helper keeps enough time in reserve to
+# switch, health-check, and still roll back; when that reserve would be
+# breached it stops before the switch with failure-detail=budget.
+# ---------------------------------------------------------------------------
+HELPER_BUDGET_SECONDS = 2900
+COMMAND_TIMEOUT_SECONDS = 60
+HEALTH_COMMAND_TIMEOUT_SECONDS = 20
+PULL_TIMEOUT_SECONDS = 600
+# Backup and migration lifecycles. Each runs against one absolute deadline set
+# before its first command, and is started only when that whole lifecycle plus
+# everything after it (the migration, then the switch-and-rollback reserve)
+# still fits. Every command inside a lifecycle is bounded by its deadline, so
+# no wait restarts after submission and the reserve is never consumed.
+LIFECYCLE_COMMAND_TIMEOUT_SECONDS = 30
+# Effective backup unit timeouts the helper requires (systemctl show). systemd,
+# not the helper, terminates an overrunning backup: TimeoutStartSec kills it and
+# TimeoutStopSec bounds the kill.
+BACKUP_UNIT_START_TIMEOUT_SECONDS = 600
+BACKUP_UNIT_STOP_TIMEOUT_SECONDS = 30
+BACKUP_POLL_SECONDS = 5
+# One observation: a poll interval, then unit properties + job queue.
+BACKUP_OBSERVE_MARGIN_SECONDS = BACKUP_POLL_SECONDS + 2 * LIFECYCLE_COMMAND_TIMEOUT_SECONDS
+BACKUP_LIFECYCLE_SECONDS = (
+    2 * LIFECYCLE_COMMAND_TIMEOUT_SECONDS  # preflight: unit properties + job queue
+    + LIFECYCLE_COMMAND_TIMEOUT_SECONDS  # submission: systemctl start --no-block
+    + BACKUP_UNIT_START_TIMEOUT_SECONDS  # execution
+    + BACKUP_UNIT_STOP_TIMEOUT_SECONDS  # termination by systemd
+    + BACKUP_OBSERVE_MARGIN_SECONDS  # observing the terminal state
+    + LIFECYCLE_COMMAND_TIMEOUT_SECONDS  # retrieving the result from the journal
+)
+# The migration container is never interrupted by the helper: interrupting
+# Prisma mid-migration can leave the database in a partly applied state.
+MIGRATION_TIMEOUT_SECONDS = 480
+MIGRATION_LIFECYCLE_SECONDS = (
+    LIFECYCLE_COMMAND_TIMEOUT_SECONDS  # launch: docker run --detach
+    + MIGRATION_TIMEOUT_SECONDS  # execution: docker container wait
+    + LIFECYCLE_COMMAND_TIMEOUT_SECONDS  # terminal-state verification: inspect
+)
+RECREATE_TIMEOUT_SECONDS = 180
 HEALTH_TIMEOUT_SECONDS = 180
 HEALTH_POLL_SECONDS = 5
+# Worst case for one health iteration: three container inspects, one exec, one curl.
+HEALTH_ITERATION_MAX_SECONDS = 5 * HEALTH_COMMAND_TIMEOUT_SECONDS
+SWITCH_PHASE_SECONDS = RECREATE_TIMEOUT_SECONDS + HEALTH_TIMEOUT_SECONDS + HEALTH_ITERATION_MAX_SECONDS + HEALTH_POLL_SECONDS
+# Time kept back before the switch: the switch itself plus a full rollback.
+SWITCH_ROLLBACK_RESERVE_SECONDS = 2 * SWITCH_PHASE_SECONDS
+MINIMUM_STAGE_SECONDS = 30
+CLEANUP_COMMAND_TIMEOUT_SECONDS = 60
+
+# ---------------------------------------------------------------------------
+# Disk capacity policy. Image size is estimated from the candidate's compressed
+# linux/arm64 layers, which are both downloaded and extracted, ignoring layer
+# sharing, so the estimate is deliberately pessimistic. Requirements for
+# directories on the same filesystem are added together.
+# ---------------------------------------------------------------------------
+MIB = 1024 * 1024
+GIB = 1024 * MIB
+DISK_EXPANSION_FACTOR = 3
+DISK_HEADROOM_BYTES = 1 * GIB
+DISK_MINIMUM_FREE_BYTES = 2 * GIB
+# Image manifests do not reveal file counts; this fixed floor covers the
+# extracted Node.js application image with a wide margin.
+IMAGE_MINIMUM_FREE_INODES = 200_000
+# Space on the image filesystem that must remain after the pull for the
+# one-off migration container, the recreated app container, and logs.
+MIGRATION_RESERVE_BYTES = 512 * MIB
+MIGRATION_RESERVE_INODES = 10_000
+# Image-store filesystem that is not the active image store (Docker root when
+# the containerd snapshotter is used, or containerd root otherwise).
+STATE_RESERVE_BYTES = 256 * MIB
+STATE_RESERVE_INODES = 5_000
+# The backup workspace holds one custom-format dump. Require twice the last
+# verified dump size plus headroom, so growth between backups is covered.
+BACKUP_GROWTH_FACTOR = 2
+BACKUP_HEADROOM_BYTES = 256 * MIB
+BACKUP_MINIMUM_FREE_BYTES = 512 * MIB
+BACKUP_MINIMUM_FREE_INODES = 1_000
+BACKUP_METADATA_WINDOW = "-8d"
+CONTAINERD_SNAPSHOTTER = "io.containerd.snapshotter.v1"
+
+# Fixed, non-secret categories for command failures. Raw command output is never
+# printed because registry and AWS errors can include account-specific details.
+FAILURE_CATEGORIES = (
+    ("no-space", ("no space left on device", "disk quota exceeded")),
+    ("timeout", ("i/o timeout", "tls handshake timeout", "context deadline exceeded", "timed out", "timeout")),
+    ("rate-limited", ("toomanyrequests", "too many requests", "rate exceeded", "throttl")),
+    (
+        "registry-auth",
+        (
+            "no basic auth credentials",
+            "unauthorized",
+            "authentication required",
+            "authorization token has expired",
+            "accessdenied",
+            "denied:",
+        ),
+    ),
+    ("not-found", ("manifest unknown", "not found", "repositorynotfound", "imagenotfound")),
+    ("docker-daemon", ("cannot connect to the docker daemon", "is the docker daemon running")),
+    (
+        "network",
+        (
+            "connection refused",
+            "connection reset",
+            "no such host",
+            "temporary failure in name resolution",
+            "network is unreachable",
+            "unexpected eof",
+            "could not connect to the endpoint",
+        ),
+    ),
+)
+FAILURE_DETAILS = frozenset(name for name, _ in FAILURE_CATEGORIES) | {
+    "unknown",
+    "launch",
+    "ambiguous",
+    "budget",
+    "no-inodes",
+    "unit-config",
+    "outcome-unknown",
+}
 
 
 class Release(NamedTuple):
@@ -58,27 +197,75 @@ class DeploymentResult(NamedTuple):
     backup_object: str
     migration: str
     rollback: str
+    image_cleanup: str = "NOT_RUN"
+
+
+class FilesystemCheck(NamedTuple):
+    roles: str
+    free_bytes: int
+    required_bytes: int
+    free_inodes: int | None
+    required_inodes: int
+
+    @property
+    def ok(self) -> bool:
+        if self.free_bytes < self.required_bytes:
+            return False
+        return self.free_inodes is None or self.free_inodes >= self.required_inodes
+
+
+class CleanupReport(NamedTuple):
+    status: str
+    removed: int = 0
+    retained: int = 0
+    skipped: int = 0
+    reclaimed_bytes: int = 0
 
 
 class DeploymentError(Exception):
     """Expected deployment failure with safe, non-secret status fields."""
 
-    def __init__(self, stage: str, rollback: str = "NOT_REQUIRED") -> None:
+    def __init__(
+        self,
+        stage: str,
+        rollback: str = "NOT_REQUIRED",
+        detail: str | None = None,
+        *,
+        switch_attempted: bool = False,
+        unknown_operation: str | None = None,
+    ) -> None:
         super().__init__(stage)
         self.stage = stage
         self.rollback = rollback
+        self.detail = detail if detail in FAILURE_DETAILS else None
+        # True only once the transaction began replacing the running release.
+        self.switch_attempted = switch_attempted
+        # "backup" or "migration" when that operation's outcome is unknown and
+        # the unreconciled marker was left in place.
+        self.unknown_operation = unknown_operation if unknown_operation in ("backup", "migration") else None
 
 
 class Operations(Protocol):
     def preflight(self) -> Release: ...
+    def verify_previous_image(self, previous: Release) -> None: ...
     def verify_candidate(self, sha: str) -> Release: ...
+    def ensure_disk_capacity(self, candidate: Release) -> None: ...
     def pull_candidate(self, candidate: Release) -> None: ...
     def create_backup(self) -> str: ...
     def migrate(self, candidate: Release) -> None: ...
+    def ensure_switch_budget(self) -> None: ...
     def write_release(self, release: Release) -> None: ...
     def recreate_app(self) -> None: ...
     def verify_post_switch(self) -> None: ...
     def verify_rollback_health(self) -> None: ...
+    def remove_migration_container(self) -> None: ...
+    def record_retained_releases(self, current: Release, previous: Release) -> None: ...
+    def cleanup_obsolete_images(self, current: Release, previous: Release | None) -> CleanupReport: ...
+
+
+# ---------------------------------------------------------------------------
+# Pure validation helpers
+# ---------------------------------------------------------------------------
 
 
 def validate_sha(value: str) -> str:
@@ -98,16 +285,267 @@ def parse_release_reference(value: str) -> Release:
     return Release(match.group(1), match.group(2))
 
 
+def parse_release_file(text: str, key: str, stage: str) -> Release:
+    """Parse a one-line KEY=<repository>:<sha>@<digest> file; fail closed."""
+    lines = text.splitlines()
+    values = [line.partition("=")[2] for line in lines if line.startswith(f"{key}=")]
+    if len(lines) != 1 or len(values) != 1:
+        raise DeploymentError(stage)
+    try:
+        return parse_release_reference(values[0])
+    except DeploymentError as error:
+        raise DeploymentError(stage) from error
+
+
+_TIMESPAN_UNITS = {
+    "us": 1e-6, "usec": 1e-6, "ms": 1e-3, "msec": 1e-3, "s": 1, "sec": 1,
+    "min": 60, "m": 60, "h": 3600, "hr": 3600, "d": 86400,
+}
+
+
+def parse_systemd_timespan(value: str) -> float | None:
+    """Parse systemctl show's TimeoutStartUSec/TimeoutStopUSec (e.g. '10min', '1min 30s').
+
+    Returns None for 'infinity', empty, or anything unrecognised.
+    """
+    tokens = value.strip().split()
+    if not tokens:
+        return None
+    total = 0.0
+    for token in tokens:
+        match = re.fullmatch(r"([0-9]+)(us|usec|ms|msec|s|sec|min|m|h|hr|d)", token)
+        if not match:
+            return None
+        total += int(match.group(1)) * _TIMESPAN_UNITS[match.group(2)]
+    return total
+
+
+def parse_properties(output: bytes | str) -> dict[str, str]:
+    text = output.decode("utf-8", errors="replace") if isinstance(output, bytes) else output
+    properties: dict[str, str] = {}
+    for line in text.splitlines():
+        key, separator, value = line.partition("=")
+        if separator:
+            properties[key] = value
+    return properties
+
+
+def classify_failure(output: bytes | str | None) -> str:
+    """Map command output to a fixed category without exposing the output."""
+    if isinstance(output, bytes):
+        text = output.decode("utf-8", errors="replace")
+    else:
+        text = output or ""
+    lowered = text.lower()
+    for name, needles in FAILURE_CATEGORIES:
+        if any(needle in lowered for needle in needles):
+            return name
+    return "unknown"
+
+
+def required_image_bytes(compressed_layer_bytes: int) -> int:
+    if compressed_layer_bytes <= 0:
+        raise DeploymentError("disk-capacity-estimate")
+    estimate = compressed_layer_bytes * DISK_EXPANSION_FACTOR + DISK_HEADROOM_BYTES
+    return max(estimate, DISK_MINIMUM_FREE_BYTES)
+
+
+def required_backup_bytes(last_backup_bytes: int) -> int:
+    if last_backup_bytes <= 0:
+        raise DeploymentError("backup-capacity-metadata")
+    estimate = last_backup_bytes * BACKUP_GROWTH_FACTOR + BACKUP_HEADROOM_BYTES
+    return max(estimate, BACKUP_MINIMUM_FREE_BYTES)
+
+
+def parse_backup_size(journal_json: bytes | str) -> int | None:
+    """Return the dump size of the most recent fully verified backup run.
+
+    The journal is read as JSON so lines can be grouped by systemd invocation.
+    A run counts only when it logged exactly one positive size, exactly one
+    valid backup object, and backup-result=PASS.
+    """
+    text = journal_json.decode("utf-8", errors="replace") if isinstance(journal_json, bytes) else journal_json
+    order: list[str] = []
+    runs: dict[str, list[str]] = {}
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        try:
+            entry = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(entry, dict):
+            continue
+        invocation = entry.get("_SYSTEMD_INVOCATION_ID")
+        message = entry.get("MESSAGE")
+        if not isinstance(invocation, str) or not INVOCATION_ID_PATTERN.fullmatch(invocation):
+            continue
+        if not isinstance(message, str):
+            continue
+        if invocation not in runs:
+            runs[invocation] = []
+            order.append(invocation)
+        runs[invocation].append(message)
+    for invocation in reversed(order):
+        messages = runs[invocation]
+        sizes = [m.partition("=")[2] for m in messages if m.startswith("backup-size-bytes=")]
+        objects = [m.partition("=")[2] for m in messages if m.startswith("backup-object=")]
+        if "backup-result=PASS" not in messages or len(sizes) != 1 or len(objects) != 1:
+            continue
+        if not BACKUP_URI_PATTERN.fullmatch(objects[0]) or not re.fullmatch(r"[1-9][0-9]{0,15}", sizes[0]):
+            continue
+        return int(sizes[0])
+    return None
+
+
+def parse_containerd_root(config: bytes | str) -> str | None:
+    """Return containerd's top-level root directory from `containerd config dump`."""
+    text = config.decode("utf-8", errors="replace") if isinstance(config, bytes) else config
+    top_level: list[str] = []
+    for line in text.splitlines():
+        if line.lstrip().startswith("["):
+            break  # Only keys before the first table are top-level.
+        top_level.append(line)
+    roots = re.findall(r'(?m)^\s*root\s*=\s*"([^"\n]*)"\s*$', "\n".join(top_level))
+    return roots[0] if len(roots) == 1 else None
+
+
+def resolve_storage_path(raw: object, stage: str) -> Path:
+    """Accept only an absolute, existing directory; return its real path."""
+    if not isinstance(raw, str) or not raw.startswith("/") or "\x00" in raw or "\n" in raw:
+        raise DeploymentError(stage)
+    if any(part == ".." for part in raw.split("/")):
+        raise DeploymentError(stage)
+    try:
+        resolved = Path(raw).resolve(strict=True)
+    except (OSError, RuntimeError) as error:
+        raise DeploymentError(stage) from error
+    if not resolved.is_dir():
+        raise DeploymentError(stage)
+    return resolved
+
+
+def uses_containerd_snapshotter(info: dict[str, object]) -> bool:
+    status = info.get("DriverStatus")
+    if not isinstance(status, list):
+        return False
+    return any(
+        isinstance(pair, list) and len(pair) == 2 and pair[1] == CONTAINERD_SNAPSHOTTER
+        for pair in status
+    )
+
+
+def evaluate_filesystems(
+    requirements: dict[str, tuple[int, int]],
+    devices: dict[str, int],
+    stats: dict[int, tuple[int, int | None]],
+) -> list[FilesystemCheck]:
+    """Sum requirements per filesystem and compare with usable space.
+
+    requirements: role -> (bytes, inodes); devices: role -> st_dev;
+    stats: st_dev -> (usable bytes, usable inodes or None when the filesystem
+    has no inode limit).
+    """
+    grouped: dict[int, list[str]] = {}
+    for role in requirements:
+        grouped.setdefault(devices[role], []).append(role)
+    checks = []
+    for device, roles in grouped.items():
+        free_bytes, free_inodes = stats[device]
+        checks.append(
+            FilesystemCheck(
+                roles=":".join(sorted(roles)),
+                free_bytes=free_bytes,
+                required_bytes=sum(requirements[role][0] for role in roles),
+                free_inodes=free_inodes,
+                required_inodes=sum(requirements[role][1] for role in roles),
+            )
+        )
+    return checks
+
+
+def most_constrained(checks: list[FilesystemCheck]) -> FilesystemCheck:
+    failing = [check for check in checks if not check.ok]
+    pool = failing or checks
+    return min(pool, key=lambda check: check.free_bytes - check.required_bytes)
+
+
+def verify_local_image(image: object, release: Release, stage: str) -> str:
+    """Verify an inspected local image is exactly the given release; return its ID."""
+    if not isinstance(image, dict):
+        raise DeploymentError(stage)
+    identifier = image.get("Id")
+    digests = image.get("RepoDigests")
+    config = image.get("Config")
+    if not isinstance(identifier, str) or not IMAGE_ID_PATTERN.fullmatch(identifier):
+        raise DeploymentError(stage)
+    if not isinstance(digests, list) or f"{IMAGE_REPOSITORY}@{release.digest}" not in digests:
+        raise DeploymentError(stage)
+    labels = config.get("Labels") if isinstance(config, dict) else None
+    if not isinstance(labels, dict):
+        raise DeploymentError(stage)
+    if labels.get("org.opencontainers.image.revision") != release.sha:
+        raise DeploymentError(stage)
+    if labels.get("org.opencontainers.image.source") != EXPECTED_SOURCE:
+        raise DeploymentError(stage)
+    if image.get("Os") != "linux" or image.get("Architecture") != "arm64":
+        raise DeploymentError(stage)
+    return identifier
+
+
+def select_obsolete_images(
+    images: list[dict[str, object]],
+    keep_ids: set[str],
+    in_use_ids: set[str],
+) -> tuple[list[dict[str, object]], int]:
+    """Return removable application images and the number deliberately skipped.
+
+    Eligible images have at least one tag and at least one digest, every tag is
+    a full-SHA tag and every digest a sha256 digest in the fixed PersonalHub
+    repository. Retained releases, images used by any container (running or
+    stopped), and anything unrecognised are kept.
+    """
+    removable: list[dict[str, object]] = []
+    skipped = 0
+    tag_pattern = re.compile(re.escape(IMAGE_REPOSITORY) + r":[0-9a-f]{40}")
+    digest_pattern = re.compile(re.escape(IMAGE_REPOSITORY) + r"@sha256:[0-9a-f]{64}")
+    for image in images:
+        identifier = image.get("Id")
+        if not isinstance(identifier, str) or not IMAGE_ID_PATTERN.fullmatch(identifier):
+            skipped += 1
+            continue
+        if identifier in keep_ids or identifier in in_use_ids:
+            continue
+        tags = image.get("RepoTags")
+        digests = image.get("RepoDigests")
+        if not isinstance(tags, list) or not isinstance(digests, list) or not tags or not digests:
+            skipped += 1
+            continue
+        if not all(isinstance(tag, str) and tag_pattern.fullmatch(tag) for tag in tags):
+            skipped += 1
+            continue
+        if not all(isinstance(digest, str) and digest_pattern.fullmatch(digest) for digest in digests):
+            skipped += 1
+            continue
+        removable.append(image)
+    return removable, skipped
+
+
 def deploy_transaction(sha: str, operations: Operations) -> DeploymentResult:
     target_sha = validate_sha(sha)
     previous = operations.preflight()
     if previous.sha == target_sha:
         raise DeploymentError("already-deployed")
 
+    # Rollback must work without the registry, so the exact previous image is
+    # proven locally usable before anything irreversible happens.
+    operations.verify_previous_image(previous)
     candidate = operations.verify_candidate(target_sha)
+    operations.ensure_disk_capacity(candidate)
     operations.pull_candidate(candidate)
     backup_object = operations.create_backup()
     operations.migrate(candidate)
+    operations.ensure_switch_budget()
 
     try:
         operations.write_release(candidate)
@@ -121,51 +559,178 @@ def deploy_transaction(sha: str, operations: Operations) -> DeploymentResult:
             operations.verify_rollback_health()
         except DeploymentError:
             rollback = "FAIL"
-        raise DeploymentError(deployment_failure.stage, rollback) from deployment_failure
+        raise DeploymentError(
+            deployment_failure.stage,
+            rollback,
+            deployment_failure.detail,
+            switch_attempted=True,
+        ) from deployment_failure
 
-    return DeploymentResult(previous, candidate, backup_object, "PASS", "NOT_REQUIRED")
+    # The release is live and healthy from here on. Retention bookkeeping and
+    # image cleanup are best effort and can never fail or roll back a release.
+    try:
+        operations.remove_migration_container()
+    except DeploymentError:
+        pass
+    try:
+        operations.record_retained_releases(candidate, previous)
+    except DeploymentError:
+        cleanup = "SKIPPED_RECORD_FAILED"
+    else:
+        try:
+            cleanup = operations.cleanup_obsolete_images(candidate, previous).status
+        except DeploymentError:
+            cleanup = "FAIL"
+
+    return DeploymentResult(previous, candidate, backup_object, "PASS", "NOT_REQUIRED", cleanup)
+
+
+# ---------------------------------------------------------------------------
+# Host operations
+# ---------------------------------------------------------------------------
+
+
+class Budget:
+    """Monotonic deadline for the whole helper run."""
+
+    def __init__(self, seconds: float = HELPER_BUDGET_SECONDS, clock=time.monotonic) -> None:
+        self.clock = clock
+        self.deadline = clock() + seconds
+
+    def remaining(self) -> float:
+        return self.deadline - self.clock()
+
+    def require(self, seconds: float, stage: str) -> None:
+        """Refuse to start an operation that cannot finish inside the budget."""
+        if self.remaining() < seconds:
+            raise DeploymentError(stage, detail="budget")
+
+    def timeout(self, cap: float, reserve: float, stage: str) -> float:
+        available = self.remaining() - reserve
+        if available < MINIMUM_STAGE_SECONDS:
+            raise DeploymentError(stage, detail="budget")
+        return min(cap, available)
+
+
+# Time kept back inside each command's own timeout to kill and reap the child
+# after a failure (at most half of a very short timeout). Reaping never waits
+# past the command's absolute deadline.
+REAP_TIMEOUT_SECONDS = 5
 
 
 class CommandRunner:
+    """Run one bounded command and classify how it ended.
+
+    detail="launch" means the command definitively never started: the
+    executable is missing or not executable, checked before any process is
+    created. Every failure once process creation has begun (fork or exec
+    errors, output collection, polling, waiting) may have happened after the
+    command already acted, so it is reported as detail="ambiguous", and
+    callers must treat it like a timeout: the outcome is not known.
+    """
+
     def run(
         self,
         argv: list[str],
         stage: str,
         *,
+        timeout: float,
         input_bytes: bytes | None = None,
         check: bool = True,
+        classify: bool = False,
     ) -> subprocess.CompletedProcess[bytes]:
+        # One absolute deadline covers process creation, communication and
+        # cleanup, so a command never outlives its timeout.
+        deadline = time.monotonic() + timeout
+        reap_reserve = min(REAP_TIMEOUT_SECONDS, timeout / 2)
+        executable = argv[0]
+        if not (os.path.isabs(executable) and os.path.isfile(executable) and os.access(executable, os.X_OK)):
+            raise DeploymentError(stage, detail="launch")
         try:
-            result = subprocess.run(
+            process = subprocess.Popen(
                 argv,
-                input=input_bytes,
+                stdin=subprocess.PIPE if input_bytes is not None else None,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
-                check=False,
             )
-        except OSError as error:
-            raise DeploymentError(stage) from error
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            # Popen can fail after the child has been forked or even executed
+            # (for example while reading the exec status), so this is not proof
+            # that nothing ran.
+            raise DeploymentError(stage, detail="ambiguous") from error
+        try:
+            stdout, stderr = process.communicate(
+                input=input_bytes, timeout=max(deadline - reap_reserve - time.monotonic(), 0)
+            )
+        except subprocess.TimeoutExpired as error:
+            self._stop(process, deadline)
+            raise DeploymentError(stage, detail="timeout") from error
+        except Exception as error:
+            # The process exists, then output collection, polling or waiting failed: the
+            # command may already have acted.
+            self._stop(process, deadline)
+            raise DeploymentError(stage, detail="ambiguous") from error
+        finally:
+            for stream in (process.stdin, process.stdout, process.stderr):
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except OSError:
+                        pass
+        result = subprocess.CompletedProcess(argv, process.returncode, stdout, stderr)
         if check and result.returncode != 0:
-            raise DeploymentError(stage)
+            detail = classify_failure(result.stderr + b"\n" + result.stdout) if classify else None
+            raise DeploymentError(stage, detail=detail)
         return result
+
+    @staticmethod
+    def _stop(process: subprocess.Popen[bytes], deadline: float) -> None:
+        """Kill the client and reap it, waiting no later than the command's deadline."""
+        try:
+            process.kill()
+        except OSError:
+            pass
+        try:
+            process.wait(timeout=max(deadline - time.monotonic(), 0))
+        except (subprocess.TimeoutExpired, OSError):
+            pass
 
 
 class ProductionOperations:
-    def __init__(self) -> None:
+    def __init__(self, clock=time.monotonic, sleep=time.sleep) -> None:
         self.runner = CommandRunner()
+        self.clock = clock
+        self.sleep = sleep
+        self.budget = Budget(clock=clock)
         self.persistent_container_ids: dict[str, str] = {}
         self.expected_app_release: Release | None = None
         self.backup_object = "NOT_CREATED"
         self.migration = "NOT_RUN"
+        self.migration_container: str | None = None
+        self.target_sha = "0" * 40
+        self.disk_check: FilesystemCheck | None = None
+        self.cleanup_report: CleanupReport | None = None
 
-    def _container(self, service: str, stage: str) -> dict[str, object]:
-        result = self.runner.run(
-            [DOCKER, "inspect", f"personalhub-{service}-1"],
-            stage,
-        )
+    # -- bounded command helpers -------------------------------------------
+
+    def _pre_switch(self, cap: float, stage: str) -> float:
+        """Timeout for a pre-switch command that keeps the rollback reserve."""
+        return self.budget.timeout(cap, SWITCH_ROLLBACK_RESERVE_SECONDS, stage)
+
+    def _json(self, argv: list[str], stage: str, timeout: float, *, classify: bool = False) -> object:
+        result = self.runner.run(argv, stage, timeout=timeout, classify=classify)
         try:
-            container = json.loads(result.stdout)[0]
-        except (IndexError, TypeError, json.JSONDecodeError) as error:
+            return json.loads(result.stdout)
+        except json.JSONDecodeError as error:
+            raise DeploymentError(stage) from error
+
+    # -- runtime health ----------------------------------------------------
+
+    def _container(self, service: str, stage: str, timeout: float = HEALTH_COMMAND_TIMEOUT_SECONDS) -> dict[str, object]:
+        inspected = self._json([DOCKER, "container", "inspect", f"personalhub-{service}-1"], stage, timeout)
+        try:
+            container = inspected[0]  # type: ignore[index]
+        except (IndexError, KeyError, TypeError) as error:
             raise DeploymentError(stage) from error
         if not isinstance(container, dict):
             raise DeploymentError(stage)
@@ -204,12 +769,14 @@ class ProductionOperations:
                 "fetch('http://localhost:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
             ],
             stage,
+            timeout=HEALTH_COMMAND_TIMEOUT_SECONDS,
         )
 
     def _verify_public_health(self, stage: str) -> None:
         self.runner.run(
             [CURL, "--fail", "--silent", "--show-error", "--max-time", "15", "--output", "/dev/null", PUBLIC_HEALTH_URL],
             stage,
+            timeout=HEALTH_COMMAND_TIMEOUT_SECONDS,
         )
 
     def _verify_runtime_health(self, stage: str, *, verify_persistence: bool) -> None:
@@ -236,19 +803,19 @@ class ProductionOperations:
         self._verify_internal_health(stage)
         self._verify_public_health(stage)
 
-    def preflight(self) -> Release:
+    def read_current_release(self) -> Release:
         for required in (RELEASE_ENV, RUNTIME_ENV, COMPOSE_FILE):
             if not required.is_file() or not os.access(required, os.R_OK):
                 raise DeploymentError("runtime-files")
-
         try:
-            release_lines = RELEASE_ENV.read_text(encoding="utf-8").splitlines()
+            text = RELEASE_ENV.read_text(encoding="utf-8")
         except OSError as error:
             raise DeploymentError("release-read") from error
-        values = [line.partition("=")[2] for line in release_lines if line.startswith("PERSONALHUB_IMAGE=")]
-        if len(values) != 1 or len(release_lines) != 1:
-            raise DeploymentError("release-validation")
-        previous = parse_release_reference(values[0])
+        return parse_release_file(text, RELEASE_KEY, "release-validation")
+
+    def preflight(self) -> Release:
+        self.require_reconciled()
+        previous = self.read_current_release()
         self.expected_app_release = previous
 
         for service in ("postgres", "cloudflared"):
@@ -258,8 +825,36 @@ class ProductionOperations:
         self._verify_runtime_health("service-preflight", verify_persistence=True)
         return previous
 
-    def verify_candidate(self, sha: str) -> Release:
-        result = self.runner.run(
+    # -- local image verification -------------------------------------------
+
+    def _local_image_id(self, release: Release, stage: str, timeout: float) -> str:
+        """Return the verified local image ID for release; never contacts a registry."""
+        inspected = self._json([DOCKER, "image", "inspect", release.reference], stage, timeout)
+        if not isinstance(inspected, list) or len(inspected) != 1:
+            raise DeploymentError(stage)
+        return verify_local_image(inspected[0], release, stage)
+
+    def _running_app_image_id(self, release: Release, stage: str, timeout: float) -> str:
+        container = self._container("app", stage, timeout)
+        config = container.get("Config")
+        if not isinstance(config, dict) or config.get("Image") != release.reference:
+            raise DeploymentError(stage)
+        identifier = container.get("Image")
+        if not isinstance(identifier, str) or not IMAGE_ID_PATTERN.fullmatch(identifier):
+            raise DeploymentError(stage)
+        return identifier
+
+    def verify_previous_image(self, previous: Release) -> None:
+        stage = "previous-image-local"
+        timeout = self._pre_switch(COMMAND_TIMEOUT_SECONDS, stage)
+        image_id = self._local_image_id(previous, stage, timeout)
+        if self._running_app_image_id(previous, stage, timeout) != image_id:
+            raise DeploymentError(stage)
+
+    # -- candidate -----------------------------------------------------------
+
+    def _batch_get_image(self, image_id: str, media_type: str, stage: str) -> dict[str, object]:
+        response = self._json(
             [
                 AWS,
                 "ecr",
@@ -269,75 +864,379 @@ class ProductionOperations:
                 "--repository-name",
                 ECR_REPOSITORY,
                 "--image-ids",
-                f"imageTag={sha}",
+                image_id,
                 "--accepted-media-types",
-                "application/vnd.oci.image.index.v1+json",
+                media_type,
                 "--output",
                 "json",
             ],
-            "candidate-inspection",
+            stage,
+            self._pre_switch(COMMAND_TIMEOUT_SECONDS, stage),
+            classify=True,
         )
         try:
-            response = json.loads(result.stdout)
-            if response.get("failures") or len(response["images"]) != 1:
-                raise DeploymentError("candidate-inspection")
-            image = response["images"][0]
-            digest = image["imageId"]["imageDigest"]
-            manifest = json.loads(image["imageManifest"])
+            if response.get("failures") or len(response["images"]) != 1:  # type: ignore[union-attr,index]
+                raise DeploymentError(stage)
+            return response["images"][0]  # type: ignore[index,return-value]
+        except (KeyError, TypeError, AttributeError) as error:
+            raise DeploymentError(stage) from error
+
+    @staticmethod
+    def _arm64_digest(index_image: dict[str, object], stage: str) -> str:
+        try:
+            manifest = json.loads(index_image["imageManifest"])  # type: ignore[arg-type]
             arm64 = [
                 descriptor
                 for descriptor in manifest["manifests"]
                 if descriptor.get("platform", {}).get("os") == "linux"
                 and descriptor.get("platform", {}).get("architecture") == "arm64"
             ]
-        except (KeyError, TypeError, json.JSONDecodeError) as error:
-            raise DeploymentError("candidate-inspection") from error
-        if not isinstance(digest, str) or not DIGEST_PATTERN.fullmatch(digest) or len(arm64) != 1:
-            raise DeploymentError("candidate-inspection")
-        arm_digest = arm64[0].get("digest")
-        if not isinstance(arm_digest, str) or not DIGEST_PATTERN.fullmatch(arm_digest):
-            raise DeploymentError("candidate-inspection")
+        except (KeyError, TypeError, AttributeError, json.JSONDecodeError) as error:
+            raise DeploymentError(stage) from error
+        if len(arm64) != 1:
+            raise DeploymentError(stage)
+        digest = arm64[0].get("digest")
+        if not isinstance(digest, str) or not DIGEST_PATTERN.fullmatch(digest):
+            raise DeploymentError(stage)
+        return digest
+
+    def verify_candidate(self, sha: str) -> Release:
+        stage = "candidate-inspection"
+        image = self._batch_get_image(f"imageTag={sha}", "application/vnd.oci.image.index.v1+json", stage)
+        try:
+            digest = image["imageId"]["imageDigest"]  # type: ignore[index]
+        except (KeyError, TypeError) as error:
+            raise DeploymentError(stage) from error
+        if not isinstance(digest, str) or not DIGEST_PATTERN.fullmatch(digest):
+            raise DeploymentError(stage)
+        self._arm64_digest(image, stage)
         return Release(sha, digest)
 
-    def pull_candidate(self, candidate: Release) -> None:
-        self.runner.run([ECR_LOGIN], "ecr-login")
-        self.runner.run([DOCKER, "pull", candidate.reference], "candidate-pull")
-        inspected = self.runner.run(
-            [DOCKER, "image", "inspect", candidate.reference],
-            "candidate-labels",
+    def _candidate_compressed_bytes(self, candidate: Release) -> int:
+        stage = "disk-capacity-estimate"
+        index = self._batch_get_image(
+            f"imageDigest={candidate.digest}", "application/vnd.oci.image.index.v1+json", stage
+        )
+        arm_digest = self._arm64_digest(index, stage)
+        platform = self._batch_get_image(
+            f"imageDigest={arm_digest}", "application/vnd.oci.image.manifest.v1+json", stage
         )
         try:
-            image = json.loads(inspected.stdout)[0]
-            labels = image["Config"]["Labels"]
-            repo_digests = image["RepoDigests"]
-        except (IndexError, KeyError, TypeError, json.JSONDecodeError) as error:
-            raise DeploymentError("candidate-labels") from error
-        if labels.get("org.opencontainers.image.revision") != candidate.sha:
+            layers = json.loads(platform["imageManifest"])["layers"]  # type: ignore[arg-type]
+            sizes = [layer["size"] for layer in layers]
+        except (KeyError, TypeError, AttributeError, json.JSONDecodeError) as error:
+            raise DeploymentError(stage) from error
+        if not sizes or not all(isinstance(size, int) and size >= 0 for size in sizes):
+            raise DeploymentError(stage)
+        return sum(sizes)
+
+    # -- disk capacity --------------------------------------------------------
+
+    def _storage_paths(self) -> tuple[dict[str, Path], bool]:
+        """Resolve the actual image-store and backup filesystems; fail closed."""
+        stage = "disk-storage-paths"
+        info = self._json(
+            [DOCKER, "info", "--format", "json"],
+            stage,
+            self._pre_switch(COMMAND_TIMEOUT_SECONDS, stage),
+            classify=True,
+        )
+        if not isinstance(info, dict):
+            raise DeploymentError(stage)
+        config = self.runner.run(
+            [CONTAINERD, "config", "dump"],
+            stage,
+            timeout=self._pre_switch(COMMAND_TIMEOUT_SECONDS, stage),
+        )
+        paths = {
+            "docker-root": resolve_storage_path(info.get("DockerRootDir"), stage),
+            "containerd-root": resolve_storage_path(parse_containerd_root(config.stdout), stage),
+            "backup-work": resolve_storage_path(BACKUP_WORK_ROOT, stage),
+        }
+        return paths, uses_containerd_snapshotter(info)
+
+    def _last_backup_bytes(self) -> int:
+        stage = "backup-capacity-metadata"
+        journal = self.runner.run(
+            [
+                JOURNALCTL,
+                "--unit",
+                BACKUP_SERVICE,
+                f"--since={BACKUP_METADATA_WINDOW}",
+                "--output=json",
+                "--no-pager",
+            ],
+            stage,
+            timeout=self._pre_switch(COMMAND_TIMEOUT_SECONDS, stage),
+        )
+        size = parse_backup_size(journal.stdout)
+        if size is None:
+            raise DeploymentError(stage)
+        return size
+
+    @staticmethod
+    def _filesystem_usage(path: Path, stage: str) -> tuple[int, int, int | None]:
+        """Return (device, usable bytes, usable inodes or None) for path.
+
+        Usable means available to unprivileged writers (f_bavail/f_favail),
+        excluding root-reserved blocks. Filesystems without an inode limit
+        report f_files == 0 and get None.
+        """
+        try:
+            device = os.stat(path).st_dev
+            usage = os.statvfs(path)
+        except OSError as error:
+            raise DeploymentError(stage) from error
+        inodes = usage.f_favail if usage.f_files > 0 else None
+        return device, usage.f_bavail * usage.f_frsize, inodes
+
+    def _check_filesystems(self, stage: str, image_bytes: int, image_inodes: int) -> None:
+        paths, containerd_store = self._storage_paths()
+        backup_bytes = required_backup_bytes(self._last_backup_bytes())
+        active, inactive = ("containerd-root", "docker-root") if containerd_store else ("docker-root", "containerd-root")
+        requirements = {
+            active: (image_bytes, image_inodes),
+            inactive: (STATE_RESERVE_BYTES, STATE_RESERVE_INODES),
+            "backup-work": (backup_bytes, BACKUP_MINIMUM_FREE_INODES),
+        }
+        devices: dict[str, int] = {}
+        stats: dict[int, tuple[int, int | None]] = {}
+        for role, path in paths.items():
+            device, free_bytes, free_inodes = self._filesystem_usage(path, stage)
+            devices[role] = device
+            stats[device] = (free_bytes, free_inodes)
+        checks = evaluate_filesystems(requirements, devices, stats)
+        self.disk_check = most_constrained(checks)
+        for check in checks:
+            if check.free_bytes < check.required_bytes:
+                raise DeploymentError(stage, detail="no-space")
+            if not check.ok:
+                raise DeploymentError(stage, detail="no-inodes")
+
+    def ensure_disk_capacity(self, candidate: Release) -> None:
+        image_bytes = required_image_bytes(self._candidate_compressed_bytes(candidate))
+        self._check_filesystems("disk-capacity", image_bytes, IMAGE_MINIMUM_FREE_INODES)
+
+    def pull_candidate(self, candidate: Release) -> None:
+        self.runner.run(
+            [ECR_LOGIN],
+            "ecr-login",
+            timeout=self._pre_switch(COMMAND_TIMEOUT_SECONDS, "ecr-login"),
+            classify=True,
+        )
+        self.runner.run(
+            [DOCKER, "pull", candidate.reference],
+            "candidate-pull",
+            timeout=self._pre_switch(PULL_TIMEOUT_SECONDS, "candidate-pull"),
+            classify=True,
+        )
+        inspected = self._json(
+            [DOCKER, "image", "inspect", candidate.reference],
+            "candidate-labels",
+            self._pre_switch(COMMAND_TIMEOUT_SECONDS, "candidate-labels"),
+        )
+        if not isinstance(inspected, list) or len(inspected) != 1:
             raise DeploymentError("candidate-labels")
-        if labels.get("org.opencontainers.image.source") != EXPECTED_SOURCE:
-            raise DeploymentError("candidate-labels")
-        if f"{IMAGE_REPOSITORY}@{candidate.digest}" not in repo_digests:
+        image = inspected[0]
+        digests = image.get("RepoDigests") if isinstance(image, dict) else None
+        if not isinstance(digests, list) or f"{IMAGE_REPOSITORY}@{candidate.digest}" not in digests:
             raise DeploymentError("candidate-digest")
+        verify_local_image(image, candidate, "candidate-labels")
+        self._check_filesystems("post-pull-disk-capacity", MIGRATION_RESERVE_BYTES, MIGRATION_RESERVE_INODES)
+
+    # -- backup and migration -------------------------------------------------
+
+    # -- unreconciled-operation marker -----------------------------------------
+
+    def _write_marker(self, operation: str, target_sha: str, reference: str) -> None:
+        """Record an operation before it starts; fail closed if this is impossible."""
+        data = (
+            f"operation={operation}\n"
+            f"target-sha={target_sha}\n"
+            f"reference={reference}\n"
+            f"started-at={int(time.time())}\n"
+        ).encode("utf-8")
+        try:
+            STATE_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+        except OSError as error:
+            raise DeploymentError(f"{operation}-marker") from error
+        self._atomic_write(UNRECONCILED_MARKER, data, f"{operation}-marker")
+
+    @staticmethod
+    def _clear_marker(operation: str) -> None:
+        try:
+            UNRECONCILED_MARKER.unlink()
+        except FileNotFoundError:
+            pass
+        except OSError as error:
+            # The marker stays; the next attempt is refused, which is safe.
+            raise DeploymentError(f"{operation}-marker") from error
+
+    @staticmethod
+    def read_marker() -> dict[str, str] | None:
+        """None only when the marker is confirmed absent; {} when present but unreadable."""
+        try:
+            text = UNRECONCILED_MARKER.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return None
+        except (OSError, UnicodeDecodeError):
+            return {}
+        return parse_properties(text)
+
+    @staticmethod
+    def marker_present() -> bool:
+        """Fail closed: anything but a confirmed absence counts as present."""
+        try:
+            os.lstat(UNRECONCILED_MARKER)
+        except FileNotFoundError:
+            return False
+        except OSError:
+            return True
+        return True
+
+    def require_reconciled(self) -> None:
+        """Refuse to act while an earlier backup or migration is unreconciled or active."""
+        if self.marker_present():
+            raise DeploymentError("unreconciled-operation", detail="outcome-unknown")
+        # A failure to list (daemon unreachable, timeout) also refuses.
+        running = self.runner.run(
+            [DOCKER, "container", "ls", "--quiet", "--filter", f"label={MIGRATION_LABEL}", "--filter", "status=running"],
+            "unreconciled-operation",
+            timeout=COMMAND_TIMEOUT_SECONDS,
+        )
+        if running.stdout.strip():
+            raise DeploymentError("unreconciled-operation", detail="outcome-unknown")
+
+    # -- backup and migration -------------------------------------------------
+    #
+    # Observations are classified, never guessed. A command that fails, times
+    # out or returns something unrecognised is an observation failure, which is
+    # never treated as "terminated" or "absent". A marker is cleared only on
+    # positive evidence that this operation's own run reached a terminal state.
+
+    def _within(self, until: float, cap: float = LIFECYCLE_COMMAND_TIMEOUT_SECONDS) -> float:
+        """Timeout for a lifecycle command; 0 once the lifecycle deadline is reached."""
+        remaining = until - self.clock()
+        return min(cap, remaining) if remaining >= 1 else 0
+
+    def _backup_unit_state(self, stage: str, timeout: float) -> dict[str, str]:
+        if timeout <= 0:
+            raise DeploymentError(stage, detail="timeout")
+        result = self.runner.run(
+            [
+                SYSTEMCTL,
+                "show",
+                BACKUP_SERVICE,
+                "--property=ActiveState",
+                "--property=SubState",
+                "--property=Result",
+                "--property=InvocationID",
+                "--property=TimeoutStartUSec",
+                "--property=TimeoutStopUSec",
+                "--property=NeedDaemonReload",
+            ],
+            stage,
+            timeout=timeout,
+        )
+        state = parse_properties(result.stdout)
+        if "ActiveState" not in state or "InvocationID" not in state:
+            raise DeploymentError(stage)
+        return state
+
+    def _backup_job_queued(self, stage: str, timeout: float) -> bool:
+        if timeout <= 0:
+            raise DeploymentError(stage, detail="timeout")
+        jobs = self.runner.run(
+            [SYSTEMCTL, "list-jobs", "--no-legend", "--plain", BACKUP_SERVICE],
+            stage,
+            timeout=timeout,
+        )
+        return bool(jobs.stdout.strip())
+
+    def observe_backup(self, previous_invocation: str, until: float) -> tuple[str, dict[str, str]]:
+        """Classify the backup unit: terminal, active, unconfirmed or observation-failed.
+
+        Terminal needs a new, well-formed InvocationID (correlating the run
+        with the start this helper requested; systemd never runs a unit twice
+        at once, so any later invocation also proves this one ended), an
+        inactive or failed unit and no queued job. An unchanged InvocationID is
+        "unconfirmed": the run may not have happened or may not be visible.
+        """
+        try:
+            state = self._backup_unit_state("backup", self._within(until))
+            queued = self._backup_job_queued("backup", self._within(until))
+        except DeploymentError:
+            return "observation-failed", {}
+        if queued or state.get("ActiveState") not in ("inactive", "failed"):
+            return "active", state
+        invocation = state.get("InvocationID", "")
+        if not INVOCATION_ID_PATTERN.fullmatch(invocation) or invocation == previous_invocation:
+            return "unconfirmed", state
+        return "terminal", state
 
     def create_backup(self) -> str:
-        active = self.runner.run(
-            [SYSTEMCTL, "is-active", "--quiet", BACKUP_SERVICE],
-            "backup-preflight",
-            check=False,
+        # Never start a backup unless its whole lifecycle, a whole migration
+        # lifecycle and the switch-and-rollback reserve still fit.
+        self.budget.require(
+            BACKUP_LIFECYCLE_SECONDS + MIGRATION_LIFECYCLE_SECONDS + SWITCH_ROLLBACK_RESERVE_SECONDS, "backup"
         )
-        if active.returncode == 0:
+        deadline = self.clock() + BACKUP_LIFECYCLE_SECONDS
+        observe_until = deadline - LIFECYCLE_COMMAND_TIMEOUT_SECONDS  # keeps time to read the result
+
+        before = self._backup_unit_state("backup-unit-config", self._within(deadline))
+        start = parse_systemd_timespan(before.get("TimeoutStartUSec", ""))
+        stop = parse_systemd_timespan(before.get("TimeoutStopUSec", ""))
+        if (
+            before.get("NeedDaemonReload") != "no"
+            or start != BACKUP_UNIT_START_TIMEOUT_SECONDS
+            or stop != BACKUP_UNIT_STOP_TIMEOUT_SECONDS
+        ):
+            raise DeploymentError("backup-unit-config", detail="unit-config")
+        if before.get("ActiveState") not in ("inactive", "failed") or self._backup_job_queued(
+            "backup-preflight", self._within(deadline)
+        ):
             raise DeploymentError("backup-concurrent")
-        self.runner.run([SYSTEMCTL, "start", BACKUP_SERVICE], "backup")
-        invocation = self.runner.run(
-            [SYSTEMCTL, "show", BACKUP_SERVICE, "--property=InvocationID", "--value"],
-            "backup-verification",
-        ).stdout.decode("utf-8", errors="strict").strip()
-        if not re.fullmatch(r"[0-9a-f]{32}", invocation):
-            raise DeploymentError("backup-verification")
+        previous_invocation = before.get("InvocationID", "")
+
+        self._write_marker("backup", self.target_sha, previous_invocation or "none")
+        try:
+            # --no-block: systemd owns the job; the helper observes its lifecycle.
+            self.runner.run(
+                [SYSTEMCTL, "start", "--no-block", BACKUP_SERVICE],
+                "backup",
+                timeout=self._within(deadline),
+            )
+        except DeploymentError:
+            pass  # The job may or may not be queued; only observation decides.
+
+        while True:
+            observed, state = self.observe_backup(previous_invocation, observe_until)
+            if observed == "terminal":
+                break
+            if self.clock() + BACKUP_POLL_SECONDS >= observe_until:
+                # Active, unconfirmed or unobservable at the deadline: UNKNOWN.
+                raise DeploymentError("backup", detail="outcome-unknown", unknown_operation="backup")
+            self.sleep(BACKUP_POLL_SECONDS)
+
+        # This run's terminal state was observed: the marker goes whatever the result.
+        self._clear_marker("backup")
+        if state.get("ActiveState") != "inactive" or state.get("Result") != "success":
+            raise DeploymentError("backup")
+        timeout = self._within(deadline)
+        if timeout <= 0:
+            raise DeploymentError("backup-verification", detail="timeout")
         journal = self.runner.run(
-            [JOURNALCTL, "--unit", BACKUP_SERVICE, f"_SYSTEMD_INVOCATION_ID={invocation}", "--output=cat", "--no-pager"],
+            [
+                JOURNALCTL,
+                "--unit",
+                BACKUP_SERVICE,
+                f"_SYSTEMD_INVOCATION_ID={state['InvocationID']}",
+                "--output=cat",
+                "--no-pager",
+            ],
             "backup-verification",
-        ).stdout.decode("utf-8", errors="strict")
+            timeout=timeout,
+        ).stdout.decode("utf-8", errors="replace")
         objects = [line.partition("=")[2] for line in journal.splitlines() if line.startswith("backup-object=")]
         if "backup-result=PASS" not in journal.splitlines() or len(objects) != 1:
             raise DeploymentError("backup-verification")
@@ -346,30 +1245,134 @@ class ProductionOperations:
         self.backup_object = objects[0]
         return objects[0]
 
-    def migrate(self, candidate: Release) -> None:
-        self.runner.run(
-            [
-                DOCKER,
-                "run",
-                "--rm",
-                "--network",
-                "personalhub-production-backend",
-                "--env-file",
-                str(RUNTIME_ENV),
-                candidate.reference,
-                "npx",
-                "prisma",
-                "migrate",
-                "deploy",
-            ],
-            "migration",
-        )
-        self.migration = "PASS"
+    def observe_migration(self, name: str, timeout: float) -> tuple[str, int | None]:
+        """Classify a migration container: exited, absent, active or observation-failed.
 
-    def write_release(self, release: Release) -> None:
-        data = f"PERSONALHUB_IMAGE={release.reference}\n".encode("utf-8")
+        "absent" needs the daemon's own "No such container" answer for exactly
+        this name. Any other failure (daemon unreachable, timeout, unparseable
+        or uncorrelated output) is an observation failure.
+        """
+        if timeout <= 0:
+            return "observation-failed", None
         try:
-            descriptor, temporary_name = tempfile.mkstemp(prefix=".release.env.", dir=RELEASE_ENV.parent)
+            result = self.runner.run([DOCKER, "container", "inspect", name], "migration", check=False, timeout=timeout)
+        except DeploymentError:
+            return "observation-failed", None
+        if result.returncode != 0:
+            answers = (f"Error: No such container: {name}", f"Error: No such object: {name}")
+            lines = result.stderr.decode("utf-8", errors="replace").splitlines()
+            if any(line.strip() in answers for line in lines):
+                return "absent", None
+            return "observation-failed", None
+        try:
+            container = json.loads(result.stdout)[0]
+            labels = container["Config"]["Labels"]
+            state = container["State"]
+        except (IndexError, KeyError, TypeError, json.JSONDecodeError):
+            return "observation-failed", None
+        label_key, _, label_value = MIGRATION_LABEL.partition("=")
+        if not isinstance(labels, dict) or labels.get(label_key) != label_value or not isinstance(state, dict):
+            return "observation-failed", None
+        exit_code = state.get("ExitCode")
+        if state.get("Status") == "exited" and isinstance(exit_code, int) and not isinstance(exit_code, bool):
+            return "exited", exit_code
+        return "active", None  # created, running, restarting, paused, removing or dead
+
+    def migrate(self, candidate: Release) -> None:
+        # Never start a migration unless its whole lifecycle and the
+        # switch-and-rollback reserve still fit.
+        self.budget.require(MIGRATION_LIFECYCLE_SECONDS + SWITCH_ROLLBACK_RESERVE_SECONDS, "migration")
+        deadline = self.clock() + MIGRATION_LIFECYCLE_SECONDS
+        verify_from = deadline - LIFECYCLE_COMMAND_TIMEOUT_SECONDS
+        name = f"personalhub-migration-{candidate.sha[:12]}-{int(time.time())}"
+        self._write_marker("migration", candidate.sha, name)
+
+        try:
+            launched = self.runner.run(
+                [
+                    DOCKER,
+                    "run",
+                    "--detach",
+                    "--name",
+                    name,
+                    "--label",
+                    MIGRATION_LABEL,
+                    "--pull",
+                    "never",
+                    "--network",
+                    "personalhub-production-backend",
+                    "--env-file",
+                    str(RUNTIME_ENV),
+                    candidate.reference,
+                    "npx",
+                    "prisma",
+                    "migrate",
+                    "deploy",
+                ],
+                "migration",
+                check=False,
+                timeout=self._within(verify_from - MIGRATION_TIMEOUT_SECONDS),
+            )
+        except DeploymentError as error:
+            if error.detail == "launch":
+                # The docker client definitively never started: nothing was sent.
+                # Anything else (timeout, ambiguous) may have reached the daemon.
+                self._clear_marker("migration")
+                raise DeploymentError("migration", detail="launch") from error
+            accepted = False  # Client timed out: the daemon may still create or start it.
+        else:
+            # A non-zero client exit does not prove the daemon never received
+            # the request (for example a transport EOF after submission), so it
+            # is as ambiguous as a timeout. Only a client that could not be
+            # executed at all (above) proves non-submission.
+            accepted = launched.returncode == 0
+
+        if accepted:
+            try:
+                # Returns when the container exits; the client is bounded, the
+                # container is never interrupted.
+                self.runner.run(
+                    [DOCKER, "container", "wait", name],
+                    "migration",
+                    timeout=self._within(verify_from, MIGRATION_TIMEOUT_SECONDS),
+                )
+            except DeploymentError:
+                pass  # Decided from the container's own state below.
+
+        observed, exit_code = self.observe_migration(name, self._within(deadline))
+        if observed == "exited":
+            self._clear_marker("migration")
+            if exit_code != 0:
+                raise DeploymentError("migration")  # Kept for diagnosis; terminal and known.
+            self.migration_container = name  # Removed only after the release, best effort.
+            self.migration = "PASS"
+            return
+        # Running, never started, absent after any submitted launch, or
+        # unobservable: keep the marker and never touch the database.
+        raise DeploymentError("migration", detail="outcome-unknown", unknown_operation="migration")
+
+    def remove_migration_container(self) -> None:
+        """Best effort, after a healthy release: remove the exited migration container."""
+        if self.migration_container is None:
+            return
+        self.runner.run(
+            [DOCKER, "container", "rm", self.migration_container],
+            "migration-cleanup",
+            check=False,
+            timeout=self._cleanup_timeout("migration-cleanup"),
+        )
+        self.migration_container = None
+
+    def ensure_switch_budget(self) -> None:
+        if self.budget.remaining() < SWITCH_ROLLBACK_RESERVE_SECONDS:
+            raise DeploymentError("switch-budget", detail="budget")
+
+    # -- release switch and rollback -------------------------------------------
+
+    @staticmethod
+    def _atomic_write(target: Path, data: bytes, stage: str) -> None:
+        try:
+            descriptor, temporary_name = tempfile.mkstemp(prefix=f".{target.name}.", dir=target.parent)
             temporary = Path(temporary_name)
             try:
                 os.fchmod(descriptor, 0o600)
@@ -377,8 +1380,8 @@ class ProductionOperations:
                     output.write(data)
                     output.flush()
                     os.fsync(output.fileno())
-                os.replace(temporary, RELEASE_ENV)
-                directory_fd = os.open(RELEASE_ENV.parent, os.O_RDONLY | os.O_DIRECTORY)
+                os.replace(temporary, target)
+                directory_fd = os.open(target.parent, os.O_RDONLY | os.O_DIRECTORY)
                 try:
                     os.fsync(directory_fd)
                 finally:
@@ -386,13 +1389,20 @@ class ProductionOperations:
             finally:
                 temporary.unlink(missing_ok=True)
         except OSError as error:
-            raise DeploymentError("release-write") from error
+            raise DeploymentError(stage) from error
+
+    def write_release(self, release: Release) -> None:
+        data = f"{RELEASE_KEY}={release.reference}\n".encode("utf-8")
+        self._atomic_write(RELEASE_ENV, data, "release-write")
         self.expected_app_release = release
 
     def recreate_app(self) -> None:
+        # --pull never: the candidate was pulled and verified above, and the
+        # previous release was verified locally, so rollback needs no registry.
         self.runner.run(
-            [COMPOSE, "up", "--detach", "--no-deps", "--force-recreate", "app"],
+            [COMPOSE, "up", "--detach", "--no-deps", "--force-recreate", "--pull", "never", "app"],
             "app-recreate",
+            timeout=RECREATE_TIMEOUT_SECONDS,
         )
 
     def _wait_for_health(self, stage: str) -> None:
@@ -411,43 +1421,381 @@ class ProductionOperations:
     def verify_rollback_health(self) -> None:
         self._wait_for_health("rollback-health")
 
+    # -- retention -------------------------------------------------------------
+
+    def record_retained_releases(self, current: Release, previous: Release) -> None:
+        """Remember the previous release so later cleanup keeps it for rollback."""
+        if previous.sha == current.sha:
+            raise DeploymentError("retention-record")
+        data = f"{PREVIOUS_RELEASE_KEY}={previous.reference}\n".encode("utf-8")
+        self._atomic_write(PREVIOUS_RELEASE_ENV, data, "retention-record")
+
+    def read_previous_release(self) -> Release:
+        """Read the recorded previous release; missing or invalid fails closed."""
+        try:
+            text = PREVIOUS_RELEASE_ENV.read_text(encoding="utf-8")
+        except OSError as error:
+            raise DeploymentError("retention-metadata") from error
+        return parse_release_file(text, PREVIOUS_RELEASE_KEY, "retention-metadata")
+
+    def _cleanup_timeout(self, stage: str) -> float:
+        return self.budget.timeout(CLEANUP_COMMAND_TIMEOUT_SECONDS, 0, stage)
+
+    def _in_use_image_ids(self, stage: str) -> set[str]:
+        listed = self.runner.run(
+            [DOCKER, "container", "ls", "--all", "--quiet", "--no-trunc"],
+            stage,
+            timeout=self._cleanup_timeout(stage),
+        )
+        container_ids = listed.stdout.decode("utf-8", errors="replace").split()
+        if not all(CONTAINER_ID_PATTERN.fullmatch(identifier) for identifier in container_ids):
+            raise DeploymentError(stage)
+        if not container_ids:
+            return set()
+        containers = self._json([DOCKER, "container", "inspect", *container_ids], stage, self._cleanup_timeout(stage))
+        try:
+            image_ids = {container["Image"] for container in containers}  # type: ignore[union-attr,index]
+        except (KeyError, TypeError) as error:
+            raise DeploymentError(stage) from error
+        if not all(isinstance(identifier, str) and IMAGE_ID_PATTERN.fullmatch(identifier) for identifier in image_ids):
+            raise DeploymentError(stage)
+        return image_ids
+
+    def _repository_images(self, stage: str) -> list[dict[str, object]]:
+        listed = self.runner.run(
+            [DOCKER, "image", "ls", "--quiet", "--no-trunc", IMAGE_REPOSITORY],
+            stage,
+            timeout=self._cleanup_timeout(stage),
+        )
+        identifiers = sorted(set(listed.stdout.decode("utf-8", errors="replace").split()))
+        if not all(IMAGE_ID_PATTERN.fullmatch(identifier) for identifier in identifiers):
+            raise DeploymentError(stage)
+        if not identifiers:
+            return []
+        images = self._json([DOCKER, "image", "inspect", *identifiers], stage, self._cleanup_timeout(stage))
+        if not isinstance(images, list) or not all(isinstance(image, dict) for image in images):
+            raise DeploymentError(stage)
+        return images
+
+    def verify_running_release(self, current: Release) -> None:
+        stage = "retention-verification"
+        timeout = self._cleanup_timeout(stage)
+        if self._running_app_image_id(current, stage, timeout) != self._local_image_id(current, stage, timeout):
+            raise DeploymentError(stage)
+
+    def cleanup_obsolete_images(
+        self,
+        current: Release,
+        previous: Release | None,
+        *,
+        apply: bool = True,
+    ) -> CleanupReport:
+        """Remove application images other than the verified current and previous release.
+
+        Fails closed: without verified, distinct current and previous release
+        images nothing is removed. Never touches PostgreSQL or cloudflared
+        images, containers, volumes, networks, or build cache, never forces a
+        removal, and never removes untagged parent layers (--no-prune).
+        """
+        stage = "image-cleanup"
+        if previous is None or previous.sha == current.sha or previous.digest == current.digest:
+            self.cleanup_report = CleanupReport("SKIPPED_UNVERIFIED")
+            return self.cleanup_report
+        try:
+            current_id = self._local_image_id(current, stage, self._cleanup_timeout(stage))
+            previous_id = self._local_image_id(previous, stage, self._cleanup_timeout(stage))
+        except DeploymentError as error:
+            status = "SKIPPED_BUDGET" if error.detail == "budget" else "SKIPPED_UNVERIFIED"
+            self.cleanup_report = CleanupReport(status)
+            return self.cleanup_report
+        if current_id == previous_id:
+            self.cleanup_report = CleanupReport("SKIPPED_UNVERIFIED")
+            return self.cleanup_report
+        keep_ids = {current_id, previous_id}
+        in_use = self._in_use_image_ids(stage)
+        images = self._repository_images(stage)
+        removable, skipped = select_obsolete_images(images, keep_ids, in_use)
+        retained = len(images) - len(removable) - skipped
+        removed = 0
+        reclaimed = 0
+        failed = 0
+        budget_exhausted = False
+        for image in removable:
+            identifier = str(image["Id"])
+            size = image.get("Size")
+            size_bytes = size if isinstance(size, int) and size > 0 else 0
+            if not apply:
+                removed += 1
+                reclaimed += size_bytes
+                continue
+            try:
+                timeout = self._cleanup_timeout(stage)
+            except DeploymentError:
+                budget_exhausted = True
+                failed += len(removable) - removed - failed
+                break
+            result = self.runner.run(
+                [DOCKER, "image", "rm", "--no-prune", identifier],
+                stage,
+                check=False,
+                timeout=timeout,
+            )
+            if result.returncode == 0:
+                removed += 1
+                reclaimed += size_bytes
+            else:
+                failed += 1
+        if not apply:
+            status = "DRY_RUN"
+        elif budget_exhausted:
+            status = "PARTIAL_BUDGET"
+        else:
+            status = "PASS" if failed == 0 else "PARTIAL"
+        self.cleanup_report = CleanupReport(status, removed, retained, skipped + failed, reclaimed)
+        return self.cleanup_report
+
+    def record_operator_previous_release(self, previous: Release) -> Release:
+        """Operator-only: record a verified previous release for retention."""
+        current = self.read_current_release()
+        if previous.sha == current.sha or previous.digest == current.digest:
+            raise DeploymentError("retention-metadata")
+        self.verify_running_release(current)
+        stage = "retention-verification"
+        timeout = self._cleanup_timeout(stage)
+        previous_id = self._local_image_id(previous, stage, timeout)
+        if previous_id == self._local_image_id(current, stage, timeout):
+            raise DeploymentError(stage)
+        self.record_retained_releases(current, previous)
+        return current
+
+
+# ---------------------------------------------------------------------------
+# Command line
+# ---------------------------------------------------------------------------
+
+PRUNE_FLAG = "--prune-obsolete-images"
+APPLY_FLAG = "--apply"
+RECORD_FLAG = "--record-previous-release"
+RECONCILE_FLAG = "--reconcile"
+CLEAR_FLAG = "--clear"
+
+
+def failure_lines(target_sha: str, error: DeploymentError, operations: ProductionOperations) -> list[str]:
+    """Safe, fixed-format failure fields. Never includes raw command output."""
+    if error.switch_attempted:
+        app_health = "FAIL"
+    else:
+        # The candidate was never selected; the previous release keeps serving.
+        app_health = "NOT_SWITCHED"
+    lines = [
+        f"target-sha={target_sha}",
+        f"failed-stage={error.stage}",
+    ]
+    if error.detail is not None:
+        lines.append(f"failure-detail={error.detail}")
+    lines.extend(disk_lines(operations.disk_check))
+    if error.unknown_operation is not None:
+        lines.append("operation-outcome=UNKNOWN")
+        lines.append(f"unreconciled-operation={error.unknown_operation}")
+    lines.extend(
+        [
+            f"release-switch={'ATTEMPTED' if error.switch_attempted else 'NOT_ATTEMPTED'}",
+            f"backup-object={operations.backup_object}",
+            f"migration-result={operations.migration}",
+            f"app-health={app_health}",
+            f"application-rollback={error.rollback}",
+            f"deployment-result=FAIL stage={error.stage}",
+        ]
+    )
+    return lines
+
+
+def disk_lines(check: FilesystemCheck | None) -> list[str]:
+    if check is None:
+        return []
+    lines = [
+        f"disk-constrained={check.roles}",
+        f"disk-free-bytes={check.free_bytes}",
+        f"disk-required-bytes={check.required_bytes}",
+    ]
+    if check.free_inodes is not None:
+        lines.append(f"disk-free-inodes={check.free_inodes}")
+        lines.append(f"disk-required-inodes={check.required_inodes}")
+    return lines
+
+
+def cleanup_lines(report: CleanupReport | None, status: str) -> list[str]:
+    lines = [f"image-cleanup={status}"]
+    if report is not None:
+        lines.extend(
+            [
+                f"image-cleanup-removed={report.removed}",
+                f"image-cleanup-retained={report.retained}",
+                f"image-cleanup-skipped={report.skipped}",
+                f"image-cleanup-reclaimed-bytes={report.reclaimed_bytes}",
+            ]
+        )
+    return lines
+
+
+def _acquire_lock(lock_file) -> bool:
+    try:
+        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    return True
+
+
+def prune_main(apply: bool) -> int:
+    """Operator-only retention cleanup.
+
+    Not reachable through the SSM document, which forwards exactly one
+    validated 40-character SHA. Requires verified current and recorded
+    previous release metadata and never guesses a rollback target.
+    """
+    operations = ProductionOperations()
+    LOCK_FILE.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+    with LOCK_FILE.open("a+b") as lock_file:
+        if not _acquire_lock(lock_file):
+            print("image-cleanup=FAIL stage=concurrent-deployment", file=sys.stderr)
+            return 1
+        try:
+            operations.require_reconciled()
+            current = operations.read_current_release()
+            previous = operations.read_previous_release()
+            operations.verify_running_release(current)
+            report = operations.cleanup_obsolete_images(current, previous, apply=apply)
+        except DeploymentError as error:
+            print(f"image-cleanup=FAIL stage={error.stage}", file=sys.stderr)
+            return 1
+    print(f"current-sha={current.sha}")
+    print(f"retained-previous-sha={previous.sha}")
+    for line in cleanup_lines(report, report.status):
+        print(line)
+    return 0 if report.status in ("PASS", "DRY_RUN") else 1
+
+
+def record_main(sha: str, digest: str) -> int:
+    """Operator-only: initialise previous-release metadata from a verified SHA and digest."""
+    try:
+        previous = Release(validate_sha(sha), digest)
+        if not DIGEST_PATTERN.fullmatch(digest):
+            raise DeploymentError("digest-validation")
+    except DeploymentError as error:
+        print(f"retention-record=FAIL stage={error.stage}", file=sys.stderr)
+        return 1
+    operations = ProductionOperations()
+    LOCK_FILE.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+    with LOCK_FILE.open("a+b") as lock_file:
+        if not _acquire_lock(lock_file):
+            print("retention-record=FAIL stage=concurrent-deployment", file=sys.stderr)
+            return 1
+        try:
+            operations.require_reconciled()
+            current = operations.record_operator_previous_release(previous)
+        except DeploymentError as error:
+            print(f"retention-record=FAIL stage={error.stage}", file=sys.stderr)
+            return 1
+    print(f"current-sha={current.sha}")
+    print(f"retained-previous-sha={previous.sha}")
+    print(f"retained-previous-digest={previous.digest}")
+    print("retention-record=PASS")
+    return 0
+
+
+def reconcile_main(clear: bool) -> int:
+    """Operator-only: inspect an unreconciled backup or migration; clear only on evidence.
+
+    The marker is cleared only when this operation's own run is confirmed
+    terminal: a backup unit with a new InvocationID that is inactive or failed
+    with no queued job, or the named, labelled migration container exited with
+    an exit code. An observation failure, an unchanged InvocationID, an absent
+    or never-started container, or an unreadable marker is inconclusive and is
+    refused. Clearing never changes the database. For a migration, review the
+    _prisma_migrations table and application health before clearing.
+    """
+    operations = ProductionOperations()
+    LOCK_FILE.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+    with LOCK_FILE.open("a+b") as lock_file:
+        if not _acquire_lock(lock_file):
+            print("reconcile=FAIL stage=concurrent-deployment", file=sys.stderr)
+            return 1
+        marker = operations.read_marker()
+        if marker is None:
+            print("unreconciled-operation=NONE")
+            return 0
+        operation = marker.get("operation")
+        reference = marker.get("reference", "")
+        print(f"unreconciled-operation={operation if operation in ('backup', 'migration') else 'INVALID'}")
+        observed = "observation-failed"
+        if operation == "backup" and (reference == "none" or INVOCATION_ID_PATTERN.fullmatch(reference)):
+            until = operations.clock() + 2 * LIFECYCLE_COMMAND_TIMEOUT_SECONDS
+            observed, state = operations.observe_backup("" if reference == "none" else reference, until)
+            print(f"backup-state={observed}")
+            print(f"backup-active-state={state.get('ActiveState', 'UNKNOWN')}")
+            print(f"backup-result={state.get('Result', 'UNKNOWN')}")
+        elif operation == "migration" and re.fullmatch(r"personalhub-migration-[0-9a-f]{12}-[0-9]+", reference):
+            observed, exit_code = operations.observe_migration(reference, LIFECYCLE_COMMAND_TIMEOUT_SECONDS)
+            print(f"migration-container={reference}")
+            print(f"migration-state={observed}")
+            print(f"migration-exit-code={exit_code if exit_code is not None else 'UNKNOWN'}")
+            print("database-review=REQUIRED before clearing (check _prisma_migrations)")
+            observed = "terminal" if observed == "exited" else observed
+        terminal = observed == "terminal"
+        print(f"operation-terminal={'YES' if terminal else 'NO'}")
+        if not terminal:
+            print("operator-reconciliation=REQUIRED evidence is inconclusive; see docs/PRODUCTION.md", file=sys.stderr)
+            return 1
+        if not clear:
+            return 0
+        try:
+            operations._clear_marker(operation or "reconcile")
+        except DeploymentError as error:
+            print(f"reconcile=FAIL stage={error.stage}", file=sys.stderr)
+            return 1
+        print("reconcile=CLEARED")
+        return 0
+
 
 def main() -> int:
     started = time.monotonic()
     if os.geteuid() != 0:
         print("deployment-result=FAIL stage=root-required application-rollback=NOT_REQUIRED", file=sys.stderr)
         return 1
-    if len(sys.argv) != 2:
+    arguments = sys.argv[1:]
+    if arguments in ([PRUNE_FLAG], [PRUNE_FLAG, APPLY_FLAG]):
+        return prune_main(apply=APPLY_FLAG in arguments)
+    if len(arguments) == 3 and arguments[0] == RECORD_FLAG:
+        return record_main(arguments[1], arguments[2])
+    if arguments in ([RECONCILE_FLAG], [RECONCILE_FLAG, CLEAR_FLAG]):
+        return reconcile_main(clear=CLEAR_FLAG in arguments)
+    if len(arguments) != 1:
         print("deployment-result=FAIL stage=argument-validation application-rollback=NOT_REQUIRED", file=sys.stderr)
         return 1
 
     try:
-        target_sha = validate_sha(sys.argv[1])
+        target_sha = validate_sha(arguments[0])
     except DeploymentError as error:
         print(f"deployment-result=FAIL stage={error.stage} application-rollback={error.rollback}", file=sys.stderr)
         return 1
 
     operations = ProductionOperations()
+    operations.target_sha = target_sha
     LOCK_FILE.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
     with LOCK_FILE.open("a+b") as lock_file:
-        try:
-            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
+        if not _acquire_lock(lock_file):
             print("deployment-result=FAIL stage=concurrent-deployment application-rollback=NOT_REQUIRED", file=sys.stderr)
             return 1
 
         try:
             result = deploy_transaction(target_sha, operations)
         except DeploymentError as error:
-            print(f"target-sha={target_sha}", file=sys.stderr)
-            print(f"backup-object={operations.backup_object}", file=sys.stderr)
-            print(f"migration-result={operations.migration}", file=sys.stderr)
-            print(f"app-health=FAIL stage={error.stage}", file=sys.stderr)
-            print(f"application-rollback={error.rollback}", file=sys.stderr)
-            print(f"deployment-result=FAIL stage={error.stage}", file=sys.stderr)
+            for line in failure_lines(target_sha, error, operations):
+                print(line, file=sys.stderr)
             return 1
         except Exception:
             print(f"target-sha={target_sha}", file=sys.stderr)
+            print("failed-stage=unexpected", file=sys.stderr)
             print("application-rollback=UNKNOWN", file=sys.stderr)
             print("deployment-result=FAIL stage=unexpected", file=sys.stderr)
             return 1
@@ -456,10 +1804,15 @@ def main() -> int:
     print(f"target-sha={target_sha}")
     print(f"previous-sha={result.previous.sha}")
     print(f"candidate-digest={result.current.digest}")
+    for line in disk_lines(operations.disk_check):
+        print(line)
     print(f"backup-object={result.backup_object}")
     print(f"migration-result={result.migration}")
     print("app-health=PASS")
     print(f"application-rollback={result.rollback}")
+    print(f"retained-previous-sha={result.previous.sha}")
+    for line in cleanup_lines(operations.cleanup_report, result.image_cleanup):
+        print(line)
     print(f"final-deployed-sha={result.current.sha}")
     print(f"deployment-duration-seconds={duration:.3f}")
     print("deployment-result=PASS")
