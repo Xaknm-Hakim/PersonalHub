@@ -2048,12 +2048,98 @@ class RealRunnerTests(LifecycleTestCase):
         self.assertIsNone(self.marker())
         self.assertEqual(self.submissions(), [])
 
-    def test_timeout_kills_and_reaps_within_a_bound(self):
+    def test_timeout_kills_and_reaps_within_the_command_timeout(self):
         started = time.monotonic()
         with self.assertRaises(self.deploy.DeploymentError) as caught:
-            self.runner.run([sys.executable, "-c", "import time; time.sleep(60)"], "stage", timeout=0.5)
+            self.runner.run([sys.executable, "-c", "import time; time.sleep(60)"], "stage", timeout=1.0)
         self.assertEqual(caught.exception.detail, "timeout")
-        self.assertLess(time.monotonic() - started, 0.5 + self.deploy.REAP_TIMEOUT_SECONDS)
+        # Creation, communication and cleanup all fit inside the one timeout (no extra reap).
+        self.assertLess(time.monotonic() - started, 1.0 + 0.25)
+
+    def run_on_fake_clock(self, timeout, *, create=0.0, failure, child_exits=False):
+        """Drive CommandRunner.run on a fake monotonic clock at the deadline boundary.
+
+        communicate() consumes every second it is offered and then fails with
+        ``failure``; wait() consumes every second it is offered and, unless
+        child_exits, still finds the child alive (the worst case for reaping).
+        """
+        clock = FakeClock()
+        seen = {}
+        process = mock.Mock(stdin=None, stdout=None, stderr=None, returncode=None)
+
+        def popen(*args, **kwargs):
+            clock.now += create
+            return process
+
+        def communicate(input=None, timeout=None):
+            seen["communicate"] = timeout
+            clock.now += timeout
+            raise failure
+
+        def wait(timeout=None):
+            seen["wait"] = timeout
+            if child_exits:
+                return -9
+            clock.now += timeout
+            raise subprocess.TimeoutExpired("docker", timeout)
+
+        process.communicate.side_effect = communicate
+        process.wait.side_effect = wait
+        started = clock.now
+        with mock.patch.object(self.deploy, "time", mock.Mock(monotonic=clock)), mock.patch.object(
+            subprocess, "Popen", side_effect=popen
+        ), self.assertRaises(self.deploy.DeploymentError) as caught:
+            self.runner.run([self.deploy.DOCKER, "run"], "migration", timeout=timeout)
+        process.kill.assert_called_once()
+        return caught.exception, seen, clock.now - started
+
+    def test_communicate_using_its_whole_share_leaves_the_reap_inside_the_timeout(self):
+        # Codex boundary: communicate() consumed the entire timeout, then the reap added 5 s.
+        reserve = self.deploy.REAP_TIMEOUT_SECONDS
+        for timeout in (self.deploy.LIFECYCLE_COMMAND_TIMEOUT_SECONDS, self.deploy.COMMAND_TIMEOUT_SECONDS):
+            with self.subTest(timeout=timeout):
+                error, seen, elapsed = self.run_on_fake_clock(
+                    timeout, failure=subprocess.TimeoutExpired("docker", timeout)
+                )
+                self.assertEqual(error.detail, "timeout")
+                self.assertEqual(seen["communicate"], timeout - reserve)
+                self.assertEqual(seen["wait"], reserve)
+                self.assertEqual(elapsed, timeout)
+
+    def test_post_creation_failure_at_the_boundary_reaps_only_within_the_time_left(self):
+        error, seen, elapsed = self.run_on_fake_clock(30, failure=OSError(errno.ENOMEM, "poll"))
+        self.assertEqual(error.detail, "ambiguous")
+        self.assertEqual(seen["wait"], self.deploy.REAP_TIMEOUT_SECONDS)
+        self.assertEqual(elapsed, 30)
+
+    def test_slow_process_creation_is_charged_to_the_same_deadline(self):
+        error, seen, elapsed = self.run_on_fake_clock(
+            30, create=10, failure=subprocess.TimeoutExpired("docker", 15)
+        )
+        self.assertEqual(seen["communicate"], 30 - 10 - self.deploy.REAP_TIMEOUT_SECONDS)
+        self.assertEqual(elapsed, 30)
+
+    def test_creation_using_the_whole_timeout_leaves_no_extra_wait(self):
+        error, seen, elapsed = self.run_on_fake_clock(30, create=30, failure=subprocess.TimeoutExpired("docker", 0))
+        self.assertEqual((seen["communicate"], seen["wait"]), (0, 0))
+        self.assertEqual(elapsed, 30)
+
+    def test_short_timeouts_keep_half_for_cleanup(self):
+        error, seen, elapsed = self.run_on_fake_clock(2, failure=subprocess.TimeoutExpired("docker", 1))
+        self.assertEqual((seen["communicate"], seen["wait"]), (1, 1))
+        self.assertEqual(elapsed, 2)
+
+    def test_a_child_that_dies_promptly_is_reaped_immediately(self):
+        error, seen, elapsed = self.run_on_fake_clock(
+            30, failure=subprocess.TimeoutExpired("docker", 25), child_exits=True
+        )
+        self.assertEqual(elapsed, 30 - self.deploy.REAP_TIMEOUT_SECONDS)
+
+    def test_lifecycle_deadlines_and_reserve_are_unchanged(self):
+        d = self.deploy
+        self.assertEqual(d.SWITCH_ROLLBACK_RESERVE_SECONDS, 930)
+        self.assertEqual(d.BACKUP_LIFECYCLE_SECONDS, 815)
+        self.assertEqual(d.MIGRATION_LIFECYCLE_SECONDS, 540)
 
     def test_timeout_is_still_ambiguous_for_a_migration_launch(self):
         operations = self.deploy.ProductionOperations()

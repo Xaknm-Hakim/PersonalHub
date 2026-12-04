@@ -612,7 +612,9 @@ class Budget:
         return min(cap, available)
 
 
-# Bounded wait for a killed child to be reaped while handling a failure.
+# Time kept back inside each command's own timeout to kill and reap the child
+# after a failure (at most half of a very short timeout). Reaping never waits
+# past the command's absolute deadline.
 REAP_TIMEOUT_SECONDS = 5
 
 
@@ -637,6 +639,10 @@ class CommandRunner:
         check: bool = True,
         classify: bool = False,
     ) -> subprocess.CompletedProcess[bytes]:
+        # One absolute deadline covers process creation, communication and
+        # cleanup, so a command never outlives its timeout.
+        deadline = time.monotonic() + timeout
+        reap_reserve = min(REAP_TIMEOUT_SECONDS, timeout / 2)
         executable = argv[0]
         if not (os.path.isabs(executable) and os.path.isfile(executable) and os.access(executable, os.X_OK)):
             raise DeploymentError(stage, detail="launch")
@@ -653,14 +659,16 @@ class CommandRunner:
             # that nothing ran.
             raise DeploymentError(stage, detail="ambiguous") from error
         try:
-            stdout, stderr = process.communicate(input=input_bytes, timeout=timeout)
+            stdout, stderr = process.communicate(
+                input=input_bytes, timeout=max(deadline - reap_reserve - time.monotonic(), 0)
+            )
         except subprocess.TimeoutExpired as error:
-            self._stop(process)
+            self._stop(process, deadline)
             raise DeploymentError(stage, detail="timeout") from error
         except Exception as error:
             # The process exists, then output collection, polling or waiting failed: the
             # command may already have acted.
-            self._stop(process)
+            self._stop(process, deadline)
             raise DeploymentError(stage, detail="ambiguous") from error
         finally:
             for stream in (process.stdin, process.stdout, process.stderr):
@@ -676,14 +684,14 @@ class CommandRunner:
         return result
 
     @staticmethod
-    def _stop(process: subprocess.Popen[bytes]) -> None:
-        """Kill the client and reap it with a bounded wait; never blocks indefinitely."""
+    def _stop(process: subprocess.Popen[bytes], deadline: float) -> None:
+        """Kill the client and reap it, waiting no later than the command's deadline."""
         try:
             process.kill()
         except OSError:
             pass
         try:
-            process.wait(timeout=REAP_TIMEOUT_SECONDS)
+            process.wait(timeout=max(deadline - time.monotonic(), 0))
         except (subprocess.TimeoutExpired, OSError):
             pass
 
