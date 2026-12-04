@@ -138,7 +138,7 @@ The current Compose stack uses one local role for both jobs, and the shipped con
 
 ## Dependency and ARM64 review
 
-As of 2026-09-15, `npm audit --omit=dev` reports zero production/runtime vulnerabilities. The full development-tree audit reports five vulnerable packages (three moderate, one high, one critical), all under Vitest/Vite/esbuild. The critical Vitest advisory requires its optional UI server to be listening; PersonalHub invokes bounded `vitest run` jobs and does not ship or start Vitest in application runtime. Remediation currently requires a Vitest major upgrade, so it is deferred rather than mixed into this hardening change. Reassess it when updating the test toolchain.
+CI blocks critical and high production dependency advisories; the severity policy, exception process and current exceptions are in [DEPENDENCY-SECURITY.md](DEPENDENCY-SECURITY.md). Development-only advisories (the Vitest/Vite test toolchain) do not ship in the runtime image and are handled in separate toolchain changes.
 
 Authentication uses Node's portable built-in crypto rather than a native password add-on. The official Node 22, PostgreSQL 16, Prisma, and Playwright packages publish Linux ARM64 support. Record whether a cross-platform image was actually built in the release verification report; package inspection alone is not an executed ARM64 build.
 
