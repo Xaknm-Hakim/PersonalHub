@@ -8,18 +8,18 @@ Note on the state of production: the last successful release was believed to be 
 
 ## PR set and approved heads
 
-| PR | Content | Approved head |
-| --- | --- | --- |
-| #1 | Login throttle fix | current head |
-| #2 | Read-only projects/activity API, pagination | current head |
-| #3 | Read-only MCP adapter | current head |
-| #4 | Reliability and ops logging | current head |
-| #5 | Task filter persistence | `17ae3a0` or later |
-| #6 | Deploy disk-full hardening | `9b2bdd42793f40f97e8af048885de91468445404` (GO) |
-| #7 | Next.js 16.4.6, audit gate (zod exception to 2027-01-31) | current head |
-| #8 | Dev dependency refresh | current head |
-| #9 | Vitest 5 | current head |
-| #10 | Publication-only releases | `37fa4b6` (GO) |
+| PR  | Content                                                  | Approved head                                   |
+| --- | -------------------------------------------------------- | ----------------------------------------------- |
+| #1  | Login throttle fix                                       | current head                                    |
+| #2  | Read-only projects/activity API, pagination              | current head                                    |
+| #3  | Read-only MCP adapter                                    | current head                                    |
+| #4  | Reliability and ops logging                              | current head                                    |
+| #5  | Task filter persistence                                  | `17ae3a0` or later                              |
+| #6  | Deploy disk-full hardening                               | `9b2bdd42793f40f97e8af048885de91468445404` (GO) |
+| #7  | Next.js 16.4.6, audit gate (zod exception to 2027-01-31) | current head                                    |
+| #8  | Dev dependency refresh                                   | current head                                    |
+| #9  | Vitest 5                                                 | current head                                    |
+| #10 | Publication-only releases                                | `37fa4b6` (GO)                                  |
 
 Re-check each head against the approved value before merging. A changed head needs fresh review.
 
