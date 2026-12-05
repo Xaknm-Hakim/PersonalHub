@@ -508,7 +508,8 @@ def select_obsolete_images(
     references (no RepoTags). Both shapes are eligible, but only when
     ownership and release identity are positively proven: at least one digest,
     every digest a sha256 digest in the fixed PersonalHub repository, every tag
-    (if any) a full-SHA tag in that repository, the OCI revision label a full
+    (if any) a full-SHA tag in that repository or a digest reference also
+    listed in RepoDigests, the OCI revision label a full
     SHA (equal to every tag's SHA), the OCI source label the PersonalHub
     repository, and linux/arm64. Retained releases (by image ID or digest),
     images used by any container (running or stopped), and anything
@@ -530,9 +531,18 @@ def select_obsolete_images(
         if not isinstance(tags, list) or not isinstance(digests, list) or not digests:
             skipped += 1
             continue
-        tag_matches = [tag_pattern.fullmatch(tag) if isinstance(tag, str) else None for tag in tags]
         digest_matches = [digest_pattern.fullmatch(d) if isinstance(d, str) else None for d in digests]
-        if not all(tag_matches) or not all(digest_matches):
+        if not all(digest_matches):
+            skipped += 1
+            continue
+        # containerd image store: RepoTags may hold repository@sha256 references,
+        # accepted only when the exact reference is also listed in RepoDigests.
+        tag_matches = [
+            tag_pattern.fullmatch(tag) if isinstance(tag, str) and tag not in digests else None for tag in tags
+        ]
+        if not all(
+            tag_matches[index] or (isinstance(tag, str) and tag in digests) for index, tag in enumerate(tags)
+        ):
             skipped += 1
             continue
         if keep_digests.intersection(match.group(1) for match in digest_matches if match):
