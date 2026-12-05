@@ -624,6 +624,44 @@ class StoragePathTests(HardeningTestCase):
         self.assertEqual(self.deploy.parse_containerd_root(self.config("/var/lib/containerd")), "/var/lib/containerd")
         self.assertIsNone(self.deploy.parse_containerd_root('[plugins]\nroot = "/x"\n'))
 
+    def test_accepts_single_and_double_quoted_roots(self):
+        parse = self.deploy.parse_containerd_root
+        self.assertEqual(parse("root = '/var/lib/containerd'\n"), "/var/lib/containerd")
+        self.assertEqual(parse('root = "/var/lib/containerd"\n'), "/var/lib/containerd")
+        self.assertEqual(parse(b"root = '/var/lib/containerd'\n"), "/var/lib/containerd")
+
+    def test_rejects_ambiguous_or_nested_roots_in_any_quote_style(self):
+        parse = self.deploy.parse_containerd_root
+        cases = {
+            "duplicate single": "root = '/a'\nroot = '/b'\n",
+            "duplicate double": 'root = "/a"\nroot = "/b"\n',
+            "duplicate mixed": "root = \"/a\"\nroot = '/b'\n",
+            "duplicate mixed reversed": "root = '/a'\nroot = \"/b\"\n",
+            "missing": "version = 4\nstate = '/run/containerd'\n",
+            "nested single": "[plugins]\nroot = '/x'\n",
+            "nested only after top-level table": "version = 4\n[plugins.x]\n  root = '/x'\n",
+            "mismatched quotes": "root = '/a\"\n",
+        }
+        for name, config in cases.items():
+            with self.subTest(name):
+                self.assertIsNone(parse(config))
+
+    def test_production_containerd_2_3_5_config_discovers_storage(self):
+        # Exact `containerd config dump` output observed on production (containerd 2.3.5).
+        production = "version = 4\nroot = '/var/lib/containerd'\nstate = '/run/containerd'\n"
+        self.assertEqual(self.deploy.parse_containerd_root(production), "/var/lib/containerd")
+        # The same format must still resolve through storage discovery (root redirected to a temp dir).
+        redirected = production.replace("/var/lib/containerd", str(self.containerd_root))
+        paths, snapshotter = self.operations(str(self.docker_root), redirected)._storage_paths()
+        self.assertEqual(paths["containerd-root"], self.containerd_root.resolve())
+        self.assertFalse(snapshotter)
+
+    def test_single_quoted_missing_root_still_fails_closed(self):
+        config = f"version = 4\nroot = '{self.containerd_root / 'missing'}'\n"
+        with self.assertRaises(self.deploy.DeploymentError) as caught:
+            self.operations(str(self.docker_root), config)._storage_paths()
+        self.assertEqual(caught.exception.stage, "disk-storage-paths")
+
 
 class BackupMetadataTests(HardeningTestCase):
     def entry(self, invocation, message):

@@ -406,7 +406,9 @@ def parse_containerd_root(config: bytes | str) -> str | None:
         if line.lstrip().startswith("["):
             break  # Only keys before the first table are top-level.
         top_level.append(line)
-    roots = re.findall(r'(?m)^\s*root\s*=\s*"([^"\n]*)"\s*$', "\n".join(top_level))
+    # containerd 2.x dumps TOML literal (single-quoted) strings; older versions use basic (double-quoted).
+    matches = re.findall(r'''(?m)^\s*root\s*=\s*(?:"([^"\n]*)"|'([^'\n]*)')\s*$''', "\n".join(top_level))
+    roots = [double if double else single for double, single in matches]
     return roots[0] if len(roots) == 1 else None
 
 
