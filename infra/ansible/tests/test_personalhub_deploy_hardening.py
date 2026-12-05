@@ -11,6 +11,7 @@ those findings.
 from __future__ import annotations
 
 import ast
+import copy
 import errno
 import json
 import os
@@ -21,6 +22,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 import unittest
 from unittest import mock
 
@@ -262,12 +264,61 @@ class RetentionSafetyTests(HardeningTestCase):
         foreign = self.local_image(self.older, "6", RepoTags=[f"{self.repository}:{'a' * 40}", "postgres:16-alpine"])
         foreign_digest = self.local_image(self.older, "7", RepoDigests=["docker.io/library/postgres@sha256:" + "7" * 64])
         manual = self.local_image(self.older, "8", RepoTags=[f"{self.repository}:latest"])
-        untagged = self.local_image(self.older, "9", RepoTags=[])
+        no_labels = self.local_image(self.older, "9", Config={"Labels": {}})
+        foreign_source = self.local_image(
+            self.older, "a",
+            Config={"Labels": {"org.opencontainers.image.revision": self.older.sha,
+                               "org.opencontainers.image.source": "https://github.com/other/repo"}},
+        )
+        tag_label_mismatch = self.local_image(self.older, "b", RepoTags=[f"{self.repository}:{'e' * 40}"])
+        wrong_arch = self.local_image(self.older, "c", Architecture="amd64")
+        digest_only_no_labels = self.local_image(self.older, "d", RepoTags=[], Config={})
         removable, skipped = self.deploy.select_obsolete_images(
-            [no_digest, foreign, foreign_digest, manual, untagged, {"Id": "bad"}], set(), set()
+            [no_digest, foreign, foreign_digest, manual, no_labels, foreign_source, tag_label_mismatch,
+             wrong_arch, digest_only_no_labels, {"Id": "bad"}],
+            set(), set(),
         )
         self.assertEqual(removable, [])
-        self.assertEqual(skipped, 6)
+        self.assertEqual(skipped, 10)
+
+    # Synthetic digest-only (empty RepoTags) shape; the production shape is
+    # covered by ProductionContainerdInventoryTests below.
+    def test_digest_only_image_is_selected_when_identity_is_proven(self):
+        digest_only = self.local_image(self.older, "5", RepoTags=[])
+        removable, skipped = self.deploy.select_obsolete_images([digest_only], set(), set())
+        self.assertEqual((removable, skipped), ([digest_only], 0))
+
+    # Synthetic variations of the production digest-style RepoTags shape.
+    def test_digest_style_repo_tags_accepted_only_when_also_in_repo_digests(self):
+        ref = f"{self.repository}@{self.older.digest}"
+        ok = self.local_image(self.older, "5", RepoTags=[ref])
+        mixed = self.local_image(self.older, "6", RepoTags=[f"{self.repository}:{self.older.sha}", ref])
+        inconsistent = self.local_image(self.older, "7", RepoTags=[f"{self.repository}@sha256:{'e' * 64}"])
+        foreign = self.local_image(self.older, "8", RepoTags=["docker.io/library/postgres@" + self.older.digest])
+        malformed = self.local_image(self.older, "9", RepoTags=[f"{self.repository}@sha256:xyz"], RepoDigests=[ref])
+        removable, skipped = self.deploy.select_obsolete_images([ok, mixed, inconsistent, foreign, malformed], set(), set())
+        self.assertEqual(removable, [ok, mixed])
+        self.assertEqual(skipped, 3)
+
+    def test_digest_only_current_and_previous_are_protected_by_id_and_digest(self):
+        current = self.local_image(self.current, "1", RepoTags=[])
+        previous = self.local_image(self.previous, "2", RepoTags=[])
+        removable, _ = self.deploy.select_obsolete_images([current, previous], {current["Id"]}, set())
+        self.assertEqual(removable, [previous])
+        removable, _ = self.deploy.select_obsolete_images(
+            [current, previous], set(), set(), frozenset({self.current.digest, self.previous.digest})
+        )
+        self.assertEqual(removable, [])
+
+    def test_digest_only_in_use_or_foreign_is_kept(self):
+        used = self.local_image(self.older, "5", RepoTags=[])
+        removable, _ = self.deploy.select_obsolete_images([used], set(), {used["Id"]})
+        self.assertEqual(removable, [])
+        foreign = self.local_image(self.older, "6", RepoTags=[], RepoDigests=["docker.io/library/postgres@sha256:" + "6" * 64])
+        mixed = self.local_image(self.older, "7", RepoTags=[], RepoDigests=[
+            f"{self.repository}@{self.older.digest}", "docker.io/library/postgres@sha256:" + "7" * 64])
+        removable, skipped = self.deploy.select_obsolete_images([foreign, mixed], set(), set())
+        self.assertEqual((removable, skipped), ([], 2))
 
     def test_images_used_by_any_container_are_kept(self):
         operations = self.operations(containers={"e" * 64: self.images[2]["Id"]})
@@ -317,6 +368,161 @@ class RetentionSafetyTests(HardeningTestCase):
                 with self.assertRaises(self.deploy.DeploymentError):
                     self.deploy.deploy_transaction("b" * 40, operations)
                 self.assertFalse(any(event.startswith(("record:", "cleanup:")) for event in operations.events))
+
+
+# ---------------------------------------------------------------------------
+# Production regression: Docker 29.8.1, containerd image store
+# ---------------------------------------------------------------------------
+
+# Sanitized projected `docker image inspect` output collected by Hermes on
+# 2026-12-05T11:16:10Z (only the AWS account ID was substituted). Every
+# RepoTags entry is the repository@sha256 reference identical to RepoDigests.
+PRODUCTION_REPOSITORY = "123456789012.dkr.ecr.ap-southeast-1.amazonaws.com/personalhub-production"
+PRODUCTION_INVENTORY_JSON = """
+[
+  {"Id": "sha256:2a94e3a27cecbbdfeff8487d080e20302dd326535d733cdf49bffeb47dcbe980",
+   "RepoTags": ["REPO@sha256:2a94e3a27cecbbdfeff8487d080e20302dd326535d733cdf49bffeb47dcbe980"],
+   "RepoDigests": ["REPO@sha256:2a94e3a27cecbbdfeff8487d080e20302dd326535d733cdf49bffeb47dcbe980"],
+   "Config": {"Labels": {"org.opencontainers.image.revision": "a1520a444b3060c2551deb0d6fed4e59f1101245",
+                         "org.opencontainers.image.source": "https://github.com/Xaknm-Hakim/PersonalHub"}},
+   "Os": "linux", "Architecture": "arm64", "Size": 2229044868},
+  {"Id": "sha256:612d2f695ca47173e4d01692c66b18a0d9f22156096cf53a9ed13faa3a8c4f3a",
+   "RepoTags": ["REPO@sha256:612d2f695ca47173e4d01692c66b18a0d9f22156096cf53a9ed13faa3a8c4f3a"],
+   "RepoDigests": ["REPO@sha256:612d2f695ca47173e4d01692c66b18a0d9f22156096cf53a9ed13faa3a8c4f3a"],
+   "Config": {"Labels": {"org.opencontainers.image.revision": "6a221dab6509eb13a93def9ed754cb25d207ba07",
+                         "org.opencontainers.image.source": "https://github.com/Xaknm-Hakim/PersonalHub"}},
+   "Os": "linux", "Architecture": "arm64", "Size": 2213878188},
+  {"Id": "sha256:c75d4dc28177784e52b7861c346f1d853929f1e1f6dc0bd3b6b938a5a15994b7",
+   "RepoTags": ["REPO@sha256:c75d4dc28177784e52b7861c346f1d853929f1e1f6dc0bd3b6b938a5a15994b7"],
+   "RepoDigests": ["REPO@sha256:c75d4dc28177784e52b7861c346f1d853929f1e1f6dc0bd3b6b938a5a15994b7"],
+   "Config": {"Labels": {"org.opencontainers.image.revision": "ed8788a3a0d185a1a82f78797756f674cdf00a4c",
+                         "org.opencontainers.image.source": "https://github.com/Xaknm-Hakim/PersonalHub"}},
+   "Os": "linux", "Architecture": "arm64", "Size": 2214054055}
+]
+"""
+
+
+def load_deploy_module_for_production_repository():
+    """Render the template's registry/repository so IMAGE_REPOSITORY is the sanitized one."""
+    registry, _, repository = PRODUCTION_REPOSITORY.partition("/")
+    source = TEMPLATE.read_text(encoding="utf-8")
+    source = source.replace("{{ personalhub_ecr_registry }}", registry)
+    source = source.replace("{{ personalhub_ecr_repository }}", repository)
+    module = types.ModuleType("personalhub_deploy_production_repo")
+    exec(compile(source, "personalhub-deploy.py.j2", "exec"), module.__dict__)
+    return module
+
+
+class ProductionContainerdInventoryTests(HardeningTestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.deploy = load_deploy_module_for_production_repository()
+        cls.repository = cls.deploy.IMAGE_REPOSITORY
+
+    def setUp(self):
+        self.assertEqual(self.repository, PRODUCTION_REPOSITORY)
+        self.images = json.loads(PRODUCTION_INVENTORY_JSON.replace("REPO", PRODUCTION_REPOSITORY))
+        self.current = self.deploy.Release(
+            "a1520a444b3060c2551deb0d6fed4e59f1101245", self.images[0]["RepoDigests"][0].partition("@")[2]
+        )
+        self.previous = self.deploy.Release(
+            "6a221dab6509eb13a93def9ed754cb25d207ba07", self.images[1]["RepoDigests"][0].partition("@")[2]
+        )
+
+    def operations(self, images=None, **kwargs):
+        images = images if images is not None else self.images
+        fake = FakeDocker(self, images, **kwargs)
+        for release in (self.current, self.previous):
+            for image in images:
+                if f"{self.repository}@{release.digest}" in (image.get("RepoDigests") or []):
+                    fake.by_reference[release.reference] = image
+        operations = self.deploy.ProductionOperations()
+        operations.runner = ScriptedRunner(self.deploy, fake.responses())
+        return operations
+
+    def removals(self, operations):
+        return [call[-1] for call in operations.runner.calls if call[1:3] == ["image", "rm"]]
+
+    def test_select_obsolete_images_full_inventory(self):
+        keep = {self.images[0]["Id"], self.images[1]["Id"]}
+        removable, skipped = self.deploy.select_obsolete_images(self.images, keep, set())
+        self.assertEqual(([image["Id"] for image in removable], skipped), ([self.images[2]["Id"]], 0))
+
+    def test_cleanup_removes_only_ed8788a_and_retains_two(self):
+        operations = self.operations()
+        report = operations.cleanup_obsolete_images(self.current, self.previous)
+        self.assertEqual((report.status, report.removed, report.retained, report.skipped), ("PASS", 1, 2, 0))
+        self.assertEqual(self.removals(operations), [self.images[2]["Id"]])
+
+    def test_dry_run_changes_nothing(self):
+        operations = self.operations()
+        report = operations.cleanup_obsolete_images(self.current, self.previous, apply=False)
+        self.assertEqual((report.status, report.removed, report.retained, report.skipped), ("DRY_RUN", 1, 2, 0))
+        self.assertEqual(self.removals(operations), [])
+
+    def test_current_and_previous_protected_by_digest_alone(self):
+        removable, skipped = self.deploy.select_obsolete_images(
+            self.images, set(), set(), frozenset({self.current.digest, self.previous.digest})
+        )
+        self.assertEqual(([image["Id"] for image in removable], skipped), ([self.images[2]["Id"]], 0))
+
+    def test_container_referenced_obsolete_image_is_kept_running_or_stopped(self):
+        operations = self.operations(containers={"e" * 64: self.images[2]["Id"]})
+        report = operations.cleanup_obsolete_images(self.current, self.previous)
+        self.assertEqual((report.removed, report.retained, report.skipped), (0, 3, 0))
+        self.assertEqual(self.removals(operations), [])
+
+    def test_mixed_sha_tag_and_digest_references(self):
+        tagged = copy.deepcopy(self.images[2])
+        tagged["RepoTags"] = [f"{self.repository}:{tagged['Config']['Labels']['org.opencontainers.image.revision']}"] + tagged["RepoTags"]
+        removable, skipped = self.deploy.select_obsolete_images([tagged], set(), set())
+        self.assertEqual((len(removable), skipped), (1, 0))
+        wrong_sha = copy.deepcopy(tagged)
+        wrong_sha["RepoTags"][0] = f"{self.repository}:{'0' * 40}"
+        self.assertEqual(self.deploy.select_obsolete_images([wrong_sha], set(), set()), ([], 1))
+
+    def test_empty_repo_tags_supported_when_identity_established(self):
+        empty = copy.deepcopy(self.images[2])
+        empty["RepoTags"] = []
+        self.assertEqual(len(self.deploy.select_obsolete_images([empty], set(), set())[0]), 1)
+
+    def test_inconsistent_foreign_malformed_and_ambiguous_are_skipped(self):
+        def variant(**changes):
+            image = copy.deepcopy(self.images[2])
+            image.update(changes)
+            return image
+
+        other_digest = f"{self.repository}@sha256:{'f' * 64}"
+        foreign_ref = "docker.io/library/postgres@" + self.images[2]["RepoDigests"][0].partition("@")[2]
+        cases = {
+            "tag digest not in RepoDigests": variant(RepoTags=[other_digest]),
+            "foreign RepoTags": variant(RepoTags=[foreign_ref]),
+            "foreign RepoDigests": variant(RepoTags=[], RepoDigests=[foreign_ref]),
+            "malformed RepoTags": variant(RepoTags=[f"{self.repository}@sha256:abc"]),
+            "uppercase sha tag": variant(RepoTags=[f"{self.repository}:{'A' * 40}"]),
+            "latest tag": variant(RepoTags=[f"{self.repository}:latest"]),
+            "mixed ownership": variant(RepoDigests=self.images[2]["RepoDigests"] + [foreign_ref]),
+            "no digests": variant(RepoDigests=[]),
+            "wrong source": variant(Config={"Labels": {
+                "org.opencontainers.image.revision": "ed8788a3a0d185a1a82f78797756f674cdf00a4c",
+                "org.opencontainers.image.source": "https://github.com/other/repo"}}),
+            "short revision": variant(Config={"Labels": {
+                "org.opencontainers.image.revision": "ed8788a",
+                "org.opencontainers.image.source": "https://github.com/Xaknm-Hakim/PersonalHub"}}),
+            "missing labels": variant(Config={}),
+            "wrong os": variant(Os="windows"),
+            "wrong architecture": variant(Architecture="amd64"),
+        }
+        for name, image in cases.items():
+            with self.subTest(name):
+                self.assertEqual(self.deploy.select_obsolete_images([image], set(), set()), ([], 1))
+
+    def test_unverifiable_current_fails_closed_without_removal(self):
+        images = [image for image in self.images if image["Id"] != self.images[0]["Id"]]
+        operations = self.operations(images)
+        report = operations.cleanup_obsolete_images(self.current, self.previous)
+        self.assertEqual(report.status, "SKIPPED_UNVERIFIED")
+        self.assertEqual(self.removals(operations), [])
 
 
 class OperatorModeTests(HardeningTestCase):

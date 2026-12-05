@@ -499,18 +499,26 @@ def select_obsolete_images(
     images: list[dict[str, object]],
     keep_ids: set[str],
     in_use_ids: set[str],
+    keep_digests: frozenset[str] = frozenset(),
 ) -> tuple[list[dict[str, object]], int]:
     """Return removable application images and the number deliberately skipped.
 
-    Eligible images have at least one tag and at least one digest, every tag is
-    a full-SHA tag and every digest a sha256 digest in the fixed PersonalHub
-    repository. Retained releases, images used by any container (running or
-    stopped), and anything unrecognised are kept.
+    Docker with the classic image store reports SHA tags plus digests; Docker
+    with the containerd image store may report only repository@sha256
+    references (no RepoTags). Both shapes are eligible, but only when
+    ownership and release identity are positively proven: at least one digest,
+    every digest a sha256 digest in the fixed PersonalHub repository, every tag
+    (if any) a full-SHA tag in that repository or a digest reference also
+    listed in RepoDigests, the OCI revision label a full
+    SHA (equal to every tag's SHA), the OCI source label the PersonalHub
+    repository, and linux/arm64. Retained releases (by image ID or digest),
+    images used by any container (running or stopped), and anything
+    unrecognised or ambiguous are kept.
     """
     removable: list[dict[str, object]] = []
     skipped = 0
-    tag_pattern = re.compile(re.escape(IMAGE_REPOSITORY) + r":[0-9a-f]{40}")
-    digest_pattern = re.compile(re.escape(IMAGE_REPOSITORY) + r"@sha256:[0-9a-f]{64}")
+    tag_pattern = re.compile(re.escape(IMAGE_REPOSITORY) + r":([0-9a-f]{40})")
+    digest_pattern = re.compile(re.escape(IMAGE_REPOSITORY) + r"@(sha256:[0-9a-f]{64})")
     for image in images:
         identifier = image.get("Id")
         if not isinstance(identifier, str) or not IMAGE_ID_PATTERN.fullmatch(identifier):
@@ -520,13 +528,36 @@ def select_obsolete_images(
             continue
         tags = image.get("RepoTags")
         digests = image.get("RepoDigests")
-        if not isinstance(tags, list) or not isinstance(digests, list) or not tags or not digests:
+        if not isinstance(tags, list) or not isinstance(digests, list) or not digests:
             skipped += 1
             continue
-        if not all(isinstance(tag, str) and tag_pattern.fullmatch(tag) for tag in tags):
+        digest_matches = [digest_pattern.fullmatch(d) if isinstance(d, str) else None for d in digests]
+        if not all(digest_matches):
             skipped += 1
             continue
-        if not all(isinstance(digest, str) and digest_pattern.fullmatch(digest) for digest in digests):
+        # containerd image store: RepoTags may hold repository@sha256 references,
+        # accepted only when the exact reference is also listed in RepoDigests.
+        tag_matches = [
+            tag_pattern.fullmatch(tag) if isinstance(tag, str) and tag not in digests else None for tag in tags
+        ]
+        if not all(
+            tag_matches[index] or (isinstance(tag, str) and tag in digests) for index, tag in enumerate(tags)
+        ):
+            skipped += 1
+            continue
+        if keep_digests.intersection(match.group(1) for match in digest_matches if match):
+            continue
+        config = image.get("Config")
+        labels = config.get("Labels") if isinstance(config, dict) else None
+        revision = labels.get("org.opencontainers.image.revision") if isinstance(labels, dict) else None
+        if (
+            not isinstance(revision, str)
+            or not re.fullmatch(r"[0-9a-f]{40}", revision)
+            or labels.get("org.opencontainers.image.source") != EXPECTED_SOURCE  # type: ignore[union-attr]
+            or image.get("Os") != "linux"
+            or image.get("Architecture") != "arm64"
+            or any(match.group(1) != revision for match in tag_matches if match)
+        ):
             skipped += 1
             continue
         removable.append(image)
@@ -1516,7 +1547,9 @@ class ProductionOperations:
         keep_ids = {current_id, previous_id}
         in_use = self._in_use_image_ids(stage)
         images = self._repository_images(stage)
-        removable, skipped = select_obsolete_images(images, keep_ids, in_use)
+        removable, skipped = select_obsolete_images(
+            images, keep_ids, in_use, frozenset({current.digest, previous.digest})
+        )
         retained = len(images) - len(removable) - skipped
         removed = 0
         reclaimed = 0
