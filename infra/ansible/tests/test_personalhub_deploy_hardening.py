@@ -262,12 +262,50 @@ class RetentionSafetyTests(HardeningTestCase):
         foreign = self.local_image(self.older, "6", RepoTags=[f"{self.repository}:{'a' * 40}", "postgres:16-alpine"])
         foreign_digest = self.local_image(self.older, "7", RepoDigests=["docker.io/library/postgres@sha256:" + "7" * 64])
         manual = self.local_image(self.older, "8", RepoTags=[f"{self.repository}:latest"])
-        untagged = self.local_image(self.older, "9", RepoTags=[])
+        no_labels = self.local_image(self.older, "9", Config={"Labels": {}})
+        foreign_source = self.local_image(
+            self.older, "a",
+            Config={"Labels": {"org.opencontainers.image.revision": self.older.sha,
+                               "org.opencontainers.image.source": "https://github.com/other/repo"}},
+        )
+        tag_label_mismatch = self.local_image(self.older, "b", RepoTags=[f"{self.repository}:{'e' * 40}"])
+        wrong_arch = self.local_image(self.older, "c", Architecture="amd64")
+        digest_only_no_labels = self.local_image(self.older, "d", RepoTags=[], Config={})
         removable, skipped = self.deploy.select_obsolete_images(
-            [no_digest, foreign, foreign_digest, manual, untagged, {"Id": "bad"}], set(), set()
+            [no_digest, foreign, foreign_digest, manual, no_labels, foreign_source, tag_label_mismatch,
+             wrong_arch, digest_only_no_labels, {"Id": "bad"}],
+            set(), set(),
         )
         self.assertEqual(removable, [])
-        self.assertEqual(skipped, 6)
+        self.assertEqual(skipped, 10)
+
+    # PLACEHOLDER FIXTURES: shaped like Docker 29.x with the containerd image
+    # store (digest-only references). Replace with sanitized production
+    # `docker image inspect` output once relayed by the owner.
+    def test_digest_only_image_is_selected_when_identity_is_proven(self):
+        digest_only = self.local_image(self.older, "5", RepoTags=[])
+        removable, skipped = self.deploy.select_obsolete_images([digest_only], set(), set())
+        self.assertEqual((removable, skipped), ([digest_only], 0))
+
+    def test_digest_only_current_and_previous_are_protected_by_id_and_digest(self):
+        current = self.local_image(self.current, "1", RepoTags=[])
+        previous = self.local_image(self.previous, "2", RepoTags=[])
+        removable, _ = self.deploy.select_obsolete_images([current, previous], {current["Id"]}, set())
+        self.assertEqual(removable, [previous])
+        removable, _ = self.deploy.select_obsolete_images(
+            [current, previous], set(), set(), frozenset({self.current.digest, self.previous.digest})
+        )
+        self.assertEqual(removable, [])
+
+    def test_digest_only_in_use_or_foreign_is_kept(self):
+        used = self.local_image(self.older, "5", RepoTags=[])
+        removable, _ = self.deploy.select_obsolete_images([used], set(), {used["Id"]})
+        self.assertEqual(removable, [])
+        foreign = self.local_image(self.older, "6", RepoTags=[], RepoDigests=["docker.io/library/postgres@sha256:" + "6" * 64])
+        mixed = self.local_image(self.older, "7", RepoTags=[], RepoDigests=[
+            f"{self.repository}@{self.older.digest}", "docker.io/library/postgres@sha256:" + "7" * 64])
+        removable, skipped = self.deploy.select_obsolete_images([foreign, mixed], set(), set())
+        self.assertEqual((removable, skipped), ([], 2))
 
     def test_images_used_by_any_container_are_kept(self):
         operations = self.operations(containers={"e" * 64: self.images[2]["Id"]})
