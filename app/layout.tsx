@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { headers } from "next/headers";
 import { ThemeProvider } from "@/components/theme-provider";
+import { newsreader, plexSans } from "./font-faces";
 import "./globals.css";
 
 export const metadata: Metadata = {
@@ -31,7 +32,7 @@ try {
           }}
         />
       </head>
-      <body>
+      <body className={`${plexSans.variable} ${newsreader.variable}`}>
         <ThemeProvider>{children}</ThemeProvider>
       </body>
     </html>
