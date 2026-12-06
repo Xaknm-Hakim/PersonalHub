@@ -5,7 +5,9 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 
 /** Shared task capture form. It clears only after the capture service accepts the task. */
-export function QuickCapture() {
+export function QuickCapture({
+  defaultDueDate
+}: { defaultDueDate?: string } = {}) {
   const [state, action, pending] = useActionState(
     quickCaptureTaskAction,
     {} as FormState
@@ -46,7 +48,12 @@ export function QuickCapture() {
       </div>
       <label className="text-sm sm:w-36">
         <span className="sr-only">Due date</span>
-        <Input name="dueDate" type="date" aria-label="Optional due date" />
+        <Input
+          name="dueDate"
+          type="date"
+          aria-label="Optional due date"
+          defaultValue={defaultDueDate}
+        />
       </label>
       <Button disabled={pending}>{pending ? "Adding…" : "Add task"}</Button>
       {state.message && (

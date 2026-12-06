@@ -1,12 +1,16 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { headers } from "next/headers";
 import { ThemeProvider } from "@/components/theme-provider";
+import { newsreader, plexSans } from "./font-faces";
 import "./globals.css";
 
 export const metadata: Metadata = {
   title: "PersonalHub",
   description: "Local-first personal productivity app"
 };
+
+/** Extends layout into the iPhone safe areas; the mobile bar pads for them. */
+export const viewport: Viewport = { viewportFit: "cover" };
 
 export default async function RootLayout({
   children
@@ -31,7 +35,7 @@ try {
           }}
         />
       </head>
-      <body>
+      <body className={`${plexSans.variable} ${newsreader.variable}`}>
         <ThemeProvider>{children}</ThemeProvider>
       </body>
     </html>

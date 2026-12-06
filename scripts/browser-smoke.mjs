@@ -524,11 +524,13 @@ try {
   await assertFilterControls();
 
   // Delete.
-  const gammaCard = page
-    .getByRole("link", { name: `${filterMarker} gamma` })
-    .locator("xpath=ancestor::div[contains(@class, 'rounded-lg')][1]");
-  await gammaCard.getByRole("button", { name: "Delete" }).click();
-  await gammaCard.getByRole("button", { name: "Confirm delete" }).click();
+  // Deletion lives in the contextual editor and needs two steps.
+  await page.getByRole("link", { name: `${filterMarker} gamma` }).click();
+  await page.waitForURL(/edit=/);
+  const editor = page.locator("#task-editor");
+  await editor.getByRole("button", { name: "Delete task" }).click();
+  await editor.getByRole("button", { name: "Confirm delete" }).click();
+  await page.waitForURL((url) => !url.searchParams.has("edit"));
   await page
     .getByRole("link", { name: `${filterMarker} gamma` })
     .waitFor({ state: "detached" });
@@ -537,7 +539,11 @@ try {
   await assertFilterControls();
 
   // Create through the full task form while filtered.
-  const createForm = page.locator('form:has(button:text-is("Create task"))');
+  // The full create form lives behind the "Add details" disclosure on the Tasks page.
+  await page.locator("summary:visible", { hasText: "Add details" }).click();
+  const createForm = page.locator(
+    'form:has(button:text-is("Create task")):visible'
+  );
   await createForm.locator('input[name="title"]').fill(`${filterMarker} delta`);
   await createForm.getByRole("button", { name: "Create task" }).click();
   await page.getByRole("link", { name: `${filterMarker} delta` }).waitFor();
@@ -967,11 +973,17 @@ try {
   await page.getByRole("link", { name: noteTitle }).waitFor();
 
   await goto("/tasks");
-  const disposableCard = page
-    .getByRole("link", { name: repeatedTask, exact: true })
-    .locator("xpath=ancestor::div[contains(@class, 'rounded-lg')][1]");
-  await disposableCard.getByRole("button", { name: "Delete" }).click();
-  await disposableCard.getByRole("button", { name: "Confirm delete" }).click();
+  await page.getByRole("link", { name: repeatedTask, exact: true }).click();
+  await page.waitForURL(/edit=/);
+  await page
+    .locator("#task-editor")
+    .getByRole("button", { name: "Delete task" })
+    .click();
+  await page
+    .locator("#task-editor")
+    .getByRole("button", { name: "Confirm delete" })
+    .click();
+  await page.waitForURL((url) => !url.searchParams.has("edit"));
   await page
     .getByRole("link", { name: repeatedTask, exact: true })
     .waitFor({ state: "detached" });

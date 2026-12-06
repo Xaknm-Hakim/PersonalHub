@@ -31,9 +31,16 @@ function run(command: string, args: string[], env = process.env) {
   }).trim();
 }
 
-async function runBrowser(env: NodeJS.ProcessEnv) {
+// Each browser script runs in turn against the same disposable app.
+const browserScripts = [
+  "scripts/browser-smoke.mjs",
+  "scripts/browser-palette.mjs",
+  "scripts/browser-regression.mjs"
+];
+
+async function runBrowserScript(script: string, env: NodeJS.ProcessEnv) {
   await new Promise<void>((resolve, reject) => {
-    const child = spawn("node", ["scripts/browser-smoke.mjs"], {
+    const child = spawn("node", [script], {
       cwd: root,
       env,
       stdio: "inherit"
@@ -44,11 +51,17 @@ async function runBrowser(env: NodeJS.ProcessEnv) {
       else
         reject(
           new Error(
-            `Browser smoke exited with ${signal ? `signal ${signal}` : `code ${code}`}.`
+            `${script} exited with ${signal ? `signal ${signal}` : `code ${code}`}.`
           )
         );
     });
   });
+}
+
+async function runBrowser(env: NodeJS.ProcessEnv) {
+  for (const script of browserScripts) {
+    await runBrowserScript(script, env);
+  }
 }
 
 function processGroupExists(processGroupId: number) {

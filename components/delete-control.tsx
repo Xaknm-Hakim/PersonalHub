@@ -16,20 +16,27 @@ function ConfirmButton() {
 export function DeleteControl({
   action,
   id,
-  label = "Delete"
+  label = "Delete",
+  returnTo
 }: {
   action: (formData: FormData) => Promise<MutationResult>;
   id: string;
   label?: string;
+  /** Sent with the delete; the server action redirects here on success. */
+  returnTo?: string;
 }) {
   const [confirming, setConfirming] = useState(false);
   const [state, dispatch] = useActionState(
     async (_previous: MutationResult, formData: FormData) => action(formData),
     {} as MutationResult
   );
+
   return (
     <form action={dispatch} className="inline-flex items-center gap-2">
       <input type="hidden" name="id" value={id} />
+      {returnTo ? (
+        <input type="hidden" name="returnTo" value={returnTo} />
+      ) : null}
       {confirming ? (
         <>
           <span className="text-xs text-destructive">Delete permanently?</span>
