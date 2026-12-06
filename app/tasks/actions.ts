@@ -1,5 +1,6 @@
 "use server";
 
+import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { ValidationError } from "@/lib/domain/dates";
 import { mutationSuccess, type MutationResult } from "@/lib/mutations";
@@ -118,4 +119,21 @@ export async function deleteTaskAction(
       message: "Could not delete this task. Please try again."
     };
   }
+}
+
+/** Only a path on the Tasks page, so a return link can never leave the app. */
+function safeTasksReturn(value: string | null): string {
+  return value && /^\/tasks(\?[^#\s]*)?$/.test(value) ? value : "/tasks";
+}
+
+/**
+ * Deletes from the contextual editor. On success the server redirects back to
+ * the list it came from, so the removed task's ?edit= never re-renders.
+ */
+export async function deleteTaskFromEditorAction(
+  form: FormData
+): Promise<MutationResult> {
+  const result = await deleteTaskAction(form);
+  if (!result.ok) return result;
+  redirect(safeTasksReturn(form.get("returnTo") as string | null));
 }

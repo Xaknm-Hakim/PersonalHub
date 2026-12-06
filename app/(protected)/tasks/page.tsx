@@ -1,8 +1,12 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { completeTaskAction, deleteTaskAction } from "@/app/tasks/actions";
+import {
+  completeTaskAction,
+  deleteTaskFromEditorAction
+} from "@/app/tasks/actions";
 import { QuickCapture } from "@/components/quick-capture";
 import { DeleteControl } from "@/components/delete-control";
+import { EditTaskBehavior } from "@/components/edit-task-behavior";
 import { TaskForm } from "@/components/forms/task-form";
 import { MutationForm } from "@/components/mutation-form";
 import { EmptyState } from "@/components/empty-state";
@@ -117,10 +121,26 @@ export default async function TasksPage({
           }
         >
           {editing ? (
-            <aside className="fixed inset-x-0 bottom-16 z-30 max-h-[70vh] overflow-y-auto rounded-t-xl border-t bg-card shadow-lg xl:sticky xl:top-6 xl:bottom-auto xl:z-auto xl:max-h-none xl:overflow-visible xl:rounded-none xl:border-0 xl:shadow-none min-w-0">
-              <Card>
-                <CardHeader>
+            <aside
+              id="task-editor"
+              aria-label="Edit task"
+              className="fixed inset-x-0 bottom-[calc(4rem+env(safe-area-inset-bottom))] z-30 max-h-[70vh] min-w-0 overflow-y-auto rounded-t-xl border-t bg-card shadow-lg xl:sticky xl:top-6 xl:bottom-auto xl:z-auto xl:max-h-none xl:overflow-visible xl:rounded-none xl:border-0 xl:shadow-none"
+            >
+              <EditTaskBehavior
+                panelId="task-editor"
+                closeHref={tasksHref(filters)}
+              />
+              <Card className="border-0 shadow-none xl:border xl:shadow-sm">
+                <CardHeader className="flex flex-row items-center justify-between gap-3">
                   <CardTitle>Edit task</CardTitle>
+                  <Button asChild variant="ghost" size="sm">
+                    <Link
+                      href={tasksHref(filters)}
+                      aria-label="Close task editor"
+                    >
+                      Close
+                    </Link>
+                  </Button>
                 </CardHeader>
                 <CardContent>
                   <TaskForm
@@ -130,6 +150,17 @@ export default async function TasksPage({
                     projects={projects}
                     tags={tags}
                   />
+                  <div className="mt-6 flex items-center justify-between gap-3 border-t pt-4">
+                    <span className="text-xs text-muted-foreground">
+                      Deleting removes this task permanently.
+                    </span>
+                    <DeleteControl
+                      action={deleteTaskFromEditorAction}
+                      id={editing.id}
+                      label="Delete task"
+                      returnTo={tasksHref(filters)}
+                    />
+                  </div>
                 </CardContent>
               </Card>
             </aside>
@@ -270,10 +301,14 @@ export default async function TasksPage({
                           ) : null}
                         </div>
                         <div className="flex flex-wrap gap-1.5">
-                          <Badge>{statusLabel(t.status)}</Badge>
-                          <Badge className={priorityClass(t.priority)}>
-                            {t.priority}
-                          </Badge>
+                          {t.status !== "todo" ? (
+                            <Badge>{statusLabel(t.status)}</Badge>
+                          ) : null}
+                          {t.priority !== "medium" ? (
+                            <Badge className={priorityClass(t.priority)}>
+                              {t.priority}
+                            </Badge>
+                          ) : null}
                           {overdue && (
                             <Badge className="border-destructive text-destructive">
                               Overdue
@@ -294,7 +329,6 @@ export default async function TasksPage({
                             </Button>
                           </MutationForm>
                         )}
-                        <DeleteControl action={deleteTaskAction} id={t.id} />
                       </div>
                     </div>
                   );
