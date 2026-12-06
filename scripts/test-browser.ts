@@ -34,7 +34,8 @@ function run(command: string, args: string[], env = process.env) {
 // Each browser script runs in turn against the same disposable app.
 const browserScripts = [
   "scripts/browser-smoke.mjs",
-  "scripts/browser-palette.mjs"
+  "scripts/browser-palette.mjs",
+  "scripts/browser-regression.mjs"
 ];
 
 async function runBrowserScript(script: string, env: NodeJS.ProcessEnv) {
