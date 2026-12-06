@@ -91,7 +91,9 @@ export function CommandPalette() {
 
   const openPalette = React.useCallback(() => {
     openerRef.current =
-      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
     setQuery("");
     setActive(0);
     setOpen(true);
@@ -115,7 +117,9 @@ export function CommandPalette() {
     const next = !singleKeyOn;
     writePreference(singleKeyPreferenceKey, next ? "on" : "off");
     setSingleKeyOn(next);
-    setAnnouncement(next ? "Single-key shortcuts are on." : "Single-key shortcuts are off.");
+    setAnnouncement(
+      next ? "Single-key shortcuts are on." : "Single-key shortcuts are off."
+    );
   };
 
   const runCommand = (command: PaletteCommand) => {
@@ -129,7 +133,8 @@ export function CommandPalette() {
     if (!command.href) return;
     // Navigation replaces the page, so the opener is not restored.
     openerRef.current = null;
-    pendingFocusRef.current = command.href === captureHref ? captureFieldId : null;
+    pendingFocusRef.current =
+      command.href === captureHref ? captureFieldId : null;
     setOpen(false);
     router.push(command.href);
   };
@@ -163,7 +168,9 @@ export function CommandPalette() {
     } else if (event.key === "ArrowUp") {
       event.preventDefault();
       setActive(
-        commands.length ? (activeIndex - 1 + commands.length) % commands.length : 0
+        commands.length
+          ? (activeIndex - 1 + commands.length) % commands.length
+          : 0
       );
     } else if (event.key === "Enter") {
       const command = commands[activeIndex];
@@ -187,7 +194,10 @@ export function CommandPalette() {
         className="m-auto w-[min(92vw,32rem)] rounded-xl border bg-card p-0 text-card-foreground shadow-lg backdrop:bg-foreground/30"
       >
         <div className="p-4">
-          <h2 id="command-palette-title" className="font-display text-lg font-medium">
+          <h2
+            id="command-palette-title"
+            className="font-display text-lg font-medium"
+          >
             Commands
           </h2>
           <input
@@ -198,7 +208,9 @@ export function CommandPalette() {
             aria-controls="command-palette-list"
             aria-autocomplete="list"
             aria-activedescendant={
-              commands[activeIndex] ? `command-option-${activeIndex}` : undefined
+              commands[activeIndex]
+                ? `command-option-${activeIndex}`
+                : undefined
             }
             value={query}
             onChange={(event) => {
@@ -218,7 +230,10 @@ export function CommandPalette() {
             className="mt-3 max-h-80 space-y-1 overflow-y-auto"
           >
             {commands.length === 0 ? (
-              <li role="presentation" className="px-3 py-2 text-sm text-muted-foreground">
+              <li
+                role="presentation"
+                className="px-3 py-2 text-sm text-muted-foreground"
+              >
                 No commands match.
               </li>
             ) : null}

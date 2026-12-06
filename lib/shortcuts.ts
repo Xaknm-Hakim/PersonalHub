@@ -72,7 +72,8 @@ export function shouldRunSingleKey(
 ): boolean {
   if (!enabled) return false;
   if (event.isComposing || event.keyCode === 229) return false;
-  if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return false;
+  if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey)
+    return false;
   if (event.repeat) return false;
   return !isEditableTarget(target);
 }
