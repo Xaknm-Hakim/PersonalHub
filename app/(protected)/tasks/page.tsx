@@ -71,29 +71,55 @@ export default async function TasksPage({
       <div className="mb-6">
         <QuickCapture />
       </div>
-      <div className="grid gap-6 xl:grid-cols-[360px_1fr]">
-        <Card>
-          <CardHeader>
-            <CardTitle>{editing ? "Edit task" : "Task details"}</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <TaskForm
-              key={editing?.id ?? "new-task"}
-              task={editing}
-              cancelHref={tasksHref(filters)}
-              projects={projects}
-              tags={tags}
-            />
-          </CardContent>
-        </Card>
-        <section>
+      <div
+        className={
+          editing
+            ? "grid gap-6 xl:grid-cols-[minmax(0,1fr)_380px] xl:items-start"
+            : ""
+        }
+      >
+        {editing ? (
+          <aside className="order-first min-w-0 xl:order-none xl:sticky xl:top-6">
+            <Card>
+              <CardHeader>
+                <CardTitle>Edit task</CardTitle>
+              </CardHeader>
+              <CardContent>
+                <TaskForm
+                  key={editing.id}
+                  task={editing}
+                  cancelHref={tasksHref(filters)}
+                  projects={projects}
+                  tags={tags}
+                />
+              </CardContent>
+            </Card>
+          </aside>
+        ) : null}
+        <section className="min-w-0">
+          {!editing ? (
+            <details className="mb-4 rounded-xl border bg-card">
+              <summary className="cursor-pointer rounded-xl px-4 py-3 text-sm font-medium hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
+                Add details
+              </summary>
+              <div className="border-t p-4">
+                <TaskForm
+                  key="new-task"
+                  task={null}
+                  cancelHref={tasksHref(filters)}
+                  projects={projects}
+                  tags={tags}
+                />
+              </div>
+            </details>
+          ) : null}
           {/* Keyed by the active query so uncontrolled controls remount and
               match the URL after client-side navigation. */}
           <form
             key={query}
             action="/tasks"
             aria-label="Task filters"
-            className="mb-4 grid gap-2 rounded-lg border bg-card p-3 sm:grid-cols-2 lg:grid-cols-3"
+            className="mb-4 grid gap-2 rounded-lg border bg-card p-3 sm:grid-cols-2 2xl:grid-cols-3"
           >
             <Input
               name="q"
@@ -144,7 +170,7 @@ export default async function TasksPage({
                 </option>
               ))}
             </Select>
-            <div className="flex gap-2">
+            <div className="flex gap-2 sm:col-span-2 2xl:col-span-1">
               <Button variant="secondary" className="flex-1">
                 Filter
               </Button>
@@ -163,66 +189,70 @@ export default async function TasksPage({
               }
             />
           ) : (
-            <div className="space-y-3">
+            <div className="divide-y rounded-xl border bg-card">
               {tasks.map((t) => {
                 const overdue =
                   !isClosed("task", t.status) && isBeforeToday(t.dueDate);
+                const selected = editing?.id === t.id;
                 return (
-                  <Card
+                  <div
                     key={t.id}
-                    className={
-                      overdue ? "border-red-300 dark:border-red-800" : ""
-                    }
+                    className={`rounded-lg px-4 py-3 ${selected ? "bg-accent/60" : ""}`}
                   >
-                    <CardContent className="p-4">
-                      <div className="flex flex-wrap justify-between gap-3">
-                        <div>
-                          <Link
-                            href={tasksHref(filters, { edit: t.id })}
-                            className="font-medium hover:underline"
-                          >
-                            {t.title}
-                          </Link>
-                          {t.description && (
-                            <p className="mt-1 text-sm text-muted-foreground">
-                              {t.description}
-                            </p>
-                          )}
-                          <p className="mt-1 text-sm text-muted-foreground">
-                            Due {formatDate(t.dueDate)}
-                            {t.project ? ` · ${t.project.title}` : ""}
+                    <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-2">
+                      <div className="min-w-0 flex-1">
+                        <Link
+                          href={tasksHref(filters, { edit: t.id })}
+                          aria-current={selected ? "true" : undefined}
+                          className="font-medium hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        >
+                          {t.title}
+                        </Link>
+                        {t.description && (
+                          <p className="mt-0.5 line-clamp-2 text-sm text-muted-foreground">
+                            {t.description}
                           </p>
-                          {t.tags.length ? (
-                            <div className="mt-2 flex gap-1">
-                              {t.tags.map((x) => (
-                                <Badge key={x.id}>{x.name}</Badge>
-                              ))}
-                            </div>
-                          ) : null}
-                        </div>
-                        <div className="flex gap-2">
-                          <Badge>{statusLabel(t.status)}</Badge>
-                          <Badge className={priorityClass(t.priority)}>
-                            {t.priority}
-                          </Badge>
-                          {overdue && (
-                            <Badge className="text-red-700">Overdue</Badge>
-                          )}
-                        </div>
-                      </div>
-                      <div className="mt-3 flex gap-2">
-                        {t.status !== "done" && (
-                          <MutationForm action={completeTaskAction}>
-                            <input type="hidden" name="id" value={t.id} />
-                            <Button size="sm" variant="secondary">
-                              Complete
-                            </Button>
-                          </MutationForm>
                         )}
-                        <DeleteControl action={deleteTaskAction} id={t.id} />
+                        <p className="mt-0.5 text-sm text-muted-foreground">
+                          Due {formatDate(t.dueDate)}
+                          {t.project ? ` · ${t.project.title}` : ""}
+                        </p>
+                        {t.tags.length ? (
+                          <div className="mt-1.5 flex flex-wrap gap-1">
+                            {t.tags.map((x) => (
+                              <Badge key={x.id}>{x.name}</Badge>
+                            ))}
+                          </div>
+                        ) : null}
                       </div>
-                    </CardContent>
-                  </Card>
+                      <div className="flex flex-wrap gap-1.5">
+                        <Badge>{statusLabel(t.status)}</Badge>
+                        <Badge className={priorityClass(t.priority)}>
+                          {t.priority}
+                        </Badge>
+                        {overdue && (
+                          <Badge className="border-destructive text-destructive">
+                            Overdue
+                          </Badge>
+                        )}
+                      </div>
+                    </div>
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      {t.status !== "done" && (
+                        <MutationForm action={completeTaskAction}>
+                          <input type="hidden" name="id" value={t.id} />
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            className="min-h-11 sm:min-h-8"
+                          >
+                            Complete
+                          </Button>
+                        </MutationForm>
+                      )}
+                      <DeleteControl action={deleteTaskAction} id={t.id} />
+                    </div>
+                  </div>
                 );
               })}
             </div>
