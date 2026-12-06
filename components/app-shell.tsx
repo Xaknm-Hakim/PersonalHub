@@ -4,7 +4,7 @@ import * as React from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { LogOut, PanelLeftClose, PanelLeftOpen } from "lucide-react";
-import { CommandPalette } from "@/components/command-palette";
+import { CommandPalette, PaletteTrigger } from "@/components/command-palette";
 import { MobileNav } from "@/components/mobile-nav";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { Button } from "@/components/ui/button";
@@ -92,6 +92,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 <PanelLeftOpen className="h-4 w-4" aria-hidden="true" />
               )}
             </Button>
+            <PaletteTrigger />
             <ThemeToggle />
             <form action={logoutAction}>
               <Button

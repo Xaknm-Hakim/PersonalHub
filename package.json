@@ -22,6 +22,7 @@
     "test": "vitest run",
     "test:integration": "tsx scripts/test-integration.ts",
     "test:browser": "tsx scripts/test-browser.ts",
+    "test:browser:palette": "node scripts/browser-palette.mjs",
     "owner:bootstrap": "tsx scripts/bootstrap-owner.ts",
     "audit:production": "tsx scripts/audit-production.ts"
   },

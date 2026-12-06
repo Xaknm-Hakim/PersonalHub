@@ -30,6 +30,8 @@ export function EditTaskBehavior({
   React.useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.isComposing) return;
+      // Another open dialog, such as the command palette, owns Escape.
+      if (document.querySelector("dialog[open]")) return;
       const active = document.activeElement;
       if (active && formControls.has(active.tagName)) return;
       router.push(closeHref);

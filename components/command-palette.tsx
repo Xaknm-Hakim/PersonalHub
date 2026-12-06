@@ -2,6 +2,9 @@
 
 import * as React from "react";
 import { useRouter } from "next/navigation";
+import { Command } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { openSectionEvent } from "@/components/mobile-sections";
 import { readPreference, writePreference } from "@/lib/browser-storage";
 import { captureHref } from "@/lib/navigation";
 import {
@@ -19,6 +22,9 @@ import { cn } from "@/lib/utils";
 
 const mainId = "main";
 const captureFieldId = "quick-title";
+const tasksPath = "/tasks";
+/** Dispatched by the shell's trigger button to open the palette. */
+export const openPaletteEvent = "personalhub:open-palette";
 
 function isMacPlatform(): boolean {
   if (typeof navigator === "undefined") return false;
@@ -45,6 +51,38 @@ function focusWhenPresent(id: string, frames = 30) {
     if (left > 0) requestAnimationFrame(() => attempt(left - 1));
   };
   requestAnimationFrame(() => attempt(frames));
+}
+
+/** Any other open dialog (the mobile More sheet, the palette itself) owns the keyboard. */
+function anotherDialogIsOpen(): boolean {
+  return document.querySelector("dialog[open]") !== null;
+}
+
+/**
+ * Capture on Tasks happens in place: the page keeps its query and open editor,
+ * and the mobile capture panel opens through the existing section event.
+ */
+function captureInPlace() {
+  window.dispatchEvent(
+    new CustomEvent(openSectionEvent, { detail: "capture" })
+  );
+  focusWhenPresent(captureFieldId);
+}
+
+/** Shell trigger for the palette. Its focus returns to the button on close. */
+export function PaletteTrigger() {
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      size="icon"
+      aria-label="Open command palette"
+      title="Open command palette (Cmd K or Ctrl K)"
+      onClick={() => window.dispatchEvent(new Event(openPaletteEvent))}
+    >
+      <Command className="h-4 w-4" aria-hidden="true" />
+    </Button>
+  );
 }
 
 /**
@@ -89,6 +127,14 @@ export function CommandPalette() {
     if (open) requestAnimationFrame(() => inputRef.current?.focus());
   }, [open]);
 
+  // Keep the selected command visible while arrow keys move through a long list.
+  React.useEffect(() => {
+    if (!open) return;
+    document
+      .getElementById(`command-option-${activeIndex}`)
+      ?.scrollIntoView({ block: "nearest" });
+  }, [activeIndex, open, commands.length]);
+
   const openPalette = React.useCallback(() => {
     openerRef.current =
       document.activeElement instanceof HTMLElement
@@ -131,6 +177,22 @@ export function CommandPalette() {
       return;
     }
     if (!command.href) return;
+    if (
+      command.href === captureHref &&
+      window.location.pathname === tasksPath
+    ) {
+      // Already on Tasks: capture in place, keeping query and editor state.
+      openerRef.current = null;
+      pendingFocusRef.current = captureFieldId;
+      setOpen(false);
+      captureInPlace();
+      return;
+    }
+    if (command.href === window.location.pathname) {
+      // Re-selecting the current page would drop its query and editor state.
+      setOpen(false);
+      return;
+    }
     // Navigation replaces the page, so the opener is not restored.
     openerRef.current = null;
     pendingFocusRef.current =
@@ -144,20 +206,32 @@ export function CommandPalette() {
       if (isPaletteShortcut(event, isMacPlatform())) {
         event.preventDefault();
         if (dialogRef.current?.open) setOpen(false);
-        else openPalette();
+        else if (!anotherDialogIsOpen()) openPalette();
         return;
       }
       if (dialogRef.current?.open) return;
+      // Single keys never navigate away from an open dialog or an unsaved task editor.
+      if (anotherDialogIsOpen() || document.getElementById("task-editor"))
+        return;
       const target = targetLike(event.target);
       if (!shouldRunSingleKey(event, target, singleKeyOn)) return;
       const href = singleKeyDestination(event.key);
       if (!href) return;
       event.preventDefault();
+      if (href === captureHref && window.location.pathname === tasksPath) {
+        captureInPlace();
+        return;
+      }
+      if (href === window.location.pathname) return;
       router.push(href);
       if (href === captureHref) focusWhenPresent(captureFieldId);
     }
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    window.addEventListener(openPaletteEvent, openPalette);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener(openPaletteEvent, openPalette);
+    };
   }, [openPalette, router, singleKeyOn]);
 
   const onInputKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
@@ -204,6 +278,7 @@ export function CommandPalette() {
             ref={inputRef}
             type="text"
             role="combobox"
+            aria-label="Filter commands"
             aria-expanded="true"
             aria-controls="command-palette-list"
             aria-autocomplete="list"
