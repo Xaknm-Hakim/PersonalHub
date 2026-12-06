@@ -19,7 +19,8 @@ export function TaskFilterPersistence({
   query,
   explicit,
   reset,
-  edit
+  edit,
+  due
 }: {
   /** Canonical filter query from the server for the current URL. */
   query: string;
@@ -28,15 +29,24 @@ export function TaskFilterPersistence({
   /** Whether the URL asked to clear saved filters. */
   reset: boolean;
   edit?: string;
+  /** Valid YYYY-MM-DD from the calendar's add-task link; kept through a restore. */
+  due?: string;
 }) {
   const router = useRouter();
   useEffect(() => {
     applyTaskFilterPersistence(
-      { query, explicit, reset, edit },
+      {
+        query,
+        explicit,
+        reset,
+        edit,
+        due,
+        hash: window.location.hash
+      },
       browserStorage(),
       (href) => router.replace(href, { scroll: false }),
       memory
     );
-  }, [query, explicit, reset, edit, router]);
+  }, [query, explicit, reset, edit, due, router]);
   return null;
 }

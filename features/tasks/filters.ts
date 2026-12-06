@@ -177,6 +177,10 @@ export function planTaskFilterPersistence(input: {
   explicit: boolean;
   reset: boolean;
   edit?: string;
+  /** Validated calendar date from the page, kept through a restore. */
+  due?: string;
+  /** Fragment such as #quick-title, kept through a restore. */
+  hash?: string;
   stored: string | null | undefined;
 }): TaskFilterPersistencePlan {
   if (input.reset) return { storage: "remove", replace: "/tasks" };
@@ -185,7 +189,8 @@ export function planTaskFilterPersistence(input: {
   if (!saved) return { storage: "keep" };
   const next = new URLSearchParams(saved);
   if (input.edit) next.set("edit", input.edit);
-  return { storage: "keep", replace: `/tasks?${next}` };
+  if (input.due) next.set("due", input.due);
+  return { storage: "keep", replace: `/tasks?${next}${input.hash ?? ""}` };
 }
 
 type StorageLike = Pick<Storage, "getItem" | "setItem" | "removeItem">;
@@ -213,6 +218,8 @@ export function applyTaskFilterPersistence(
     explicit: boolean;
     reset: boolean;
     edit?: string;
+    due?: string;
+    hash?: string;
   },
   store: StorageLike | undefined,
   replace: (href: string) => void,
