@@ -126,15 +126,6 @@ input[type="radio"]:checked {
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill='none' stroke='%23141B18' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round' d='M3.5 8.5l3 3 6-6.5'/%3E%3C/svg%3E");
 }
 
-/* Forced-colors (Windows High Contrast): hand the control back to the native renderer so the edge and check stay visible. */
-@media (forced-colors: active) {
-  input[type="checkbox"],
-  input[type="radio"] {
-    appearance: auto;
-    background-image: none;
-  }
-}
-
 input[type="checkbox"]:focus-visible,
 input[type="radio"]:focus-visible {
   outline: 2px solid hsl(var(--ring));
@@ -143,4 +134,17 @@ input[type="radio"]:focus-visible {
 
 a {
   text-underline-offset: 3px;
+}
+
+/* Forced-colors (Windows High Contrast): hand the control back to the native renderer and drop the custom check images,
+ * including the dark-theme check, so the edge and check stay visible. Kept last so it wins over the theme selectors above. */
+@media (forced-colors: active) {
+  input[type="checkbox"],
+  input[type="radio"],
+  input[type="checkbox"]:checked,
+  input[type="radio"]:checked,
+  .dark input[type="checkbox"]:checked {
+    appearance: auto;
+    background-image: none;
+  }
 }

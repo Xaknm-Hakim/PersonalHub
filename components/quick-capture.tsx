@@ -13,6 +13,11 @@ export function QuickCapture() {
   const form = useRef<HTMLFormElement>(null);
   const handled = useRef<string | undefined>(undefined);
   useEffect(() => {
+    // The mobile Capture action links to #quick-title; move focus to the field.
+    if (window.location.hash === "#quick-title")
+      document.getElementById("quick-title")?.focus();
+  }, []);
+  useEffect(() => {
     if (state.ok && state.resultId && state.resultId !== handled.current) {
       form.current?.reset();
       handled.current = state.resultId;
