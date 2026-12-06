@@ -42,7 +42,10 @@ export default async function NotesPage({
         description="Keep study notes, ideas, and references linked to work when useful."
       />
       <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_420px] xl:items-start">
-        <Card className="xl:order-last xl:sticky xl:top-6">
+        <Card
+          id="editor"
+          className="order-last scroll-mt-6 xl:order-last xl:sticky xl:top-6"
+        >
           <CardHeader>
             <CardTitle>{editing ? "Edit note" : "Create note"}</CardTitle>
           </CardHeader>
@@ -87,7 +90,7 @@ export default async function NotesPage({
                 <Card key={note.id}>
                   <CardContent className="p-4">
                     <Link
-                      href={`/notes?edit=${note.id}`}
+                      href={`/notes?edit=${note.id}#editor`}
                       className="font-display text-lg font-medium hover:underline"
                     >
                       {note.title}

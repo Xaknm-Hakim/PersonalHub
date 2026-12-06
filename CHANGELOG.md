@@ -2,6 +2,40 @@
 
 All notable changes to PersonalHub are recorded here. Versions follow the product release number; `package.json` carries the same value.
 
+## [4.0.0] - 2026-12-06 (release candidate)
+
+PersonalHub v4.0 is the Forest and Stone redesign of the application shell and all nine modules. It keeps every route, filter, validation rule, mutation and integration. Phases were delivered as stacked draft pull requests: A (design foundation, #15), B (application shell, #16), C (list-first Dashboard and Tasks, #17), D (command palette and optional shortcuts, #18), E (calendar week and month views, #19), F1 (Timeline and Notes, #20), F2 (Assignments, Projects, Tags and Settings, #21), and G (release preparation, this entry).
+
+### Added
+
+- Forest and Stone colour tokens, self-hosted Newsreader (headings and reading) and IBM Plex Sans (lists, controls and navigation), with WCAG contrast tests.
+- Application shell: active destinations, a mobile bottom bar with a central capture action, a More sheet, a sticky desktop rail, skip link and safe-area spacing.
+- Command palette (Cmd+K on macOS, Ctrl+K elsewhere) listing module destinations, Capture a task and a shortcut toggle. Task search goes through the Tasks page's existing `?q=` filter.
+- Optional single-key navigation (`c` capture, `t` tasks, `d` dashboard). Off by default; it never fires in editable fields, during IME composition, with modifiers, or while a dialog or the task editor is open.
+- Calendar week and month views, a mobile agenda grouped by day, and date-specific task capture from any day.
+- Task deletion inside the contextual editor, with two-step confirmation.
+
+### Changed
+
+- Dashboard, Tasks, Assignments, Projects, Notes and Tags put the list first. On wide screens the editor sits on the right; on narrow screens it follows the content.
+- Timeline lists planning items chronologically, grouped by day.
+- Notes uses the reading serif for titles and excerpts.
+- Settings and the About line show 4.0.0. Settings controls are unchanged.
+
+### Fixed
+
+- Saved task filters keep a calendar capture's due date and capture hash.
+- The favicon request no longer returns 404.
+
+### Database
+
+- No migrations in v4.0.0.
+
+### Deferred
+
+- A global capture sheet available from any page. Capture currently works from the Tasks page, the mobile bar, the calendar day links and the palette.
+- Undo-complete. It needs a safe reopen path and a comfortable undo duration, and it was not designed in this release.
+
 ## [3.3.0] - Unreleased
 
 Automatic Google Calendar synchronization. Built on PR #12; not released until the owner approves the release.
