@@ -4,6 +4,7 @@ import * as React from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { LogOut, PanelLeftClose, PanelLeftOpen } from "lucide-react";
+import { CommandPalette, PaletteTrigger } from "@/components/command-palette";
 import { MobileNav } from "@/components/mobile-nav";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { Button } from "@/components/ui/button";
@@ -91,6 +92,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 <PanelLeftOpen className="h-4 w-4" aria-hidden="true" />
               )}
             </Button>
+            <PaletteTrigger variant="icon" className="lg:hidden" />
             <ThemeToggle />
             <form action={logoutAction}>
               <Button
@@ -103,6 +105,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               </Button>
             </form>
           </div>
+        </div>
+        <div className="hidden px-3 pt-3 lg:block">
+          <PaletteTrigger variant={sidebarOpen ? "row" : "icon"} />
         </div>
         <nav aria-label="Modules" className="hidden p-3 lg:block lg:space-y-1">
           {navItems.map((item) => {
@@ -145,6 +150,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         {children}
       </main>
       <MobileNav />
+      <CommandPalette />
     </div>
   );
 }
