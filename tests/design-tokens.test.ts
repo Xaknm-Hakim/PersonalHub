@@ -126,6 +126,17 @@ describe("self-hosted typography", () => {
     ]);
   });
 
+  it("ships the SIL OFL licence and copyright notices with the fonts", () => {
+    for (const file of [
+      "LICENSE-newsreader.txt",
+      "LICENSE-ibm-plex-sans.txt"
+    ]) {
+      const text = readFileSync(path.join(fontDir, file), "utf8");
+      expect(text).toMatch(/SIL Open Font License, Version 1\.1/);
+      expect(text).toMatch(/Copyright \d{4}/);
+    }
+  });
+
   it("loads fonts through next/font, not a third-party stylesheet", () => {
     const faces = readFileSync(path.join(root, "app/font-faces.ts"), "utf8");
     expect(faces).toMatch(/next\/font\/local/);
