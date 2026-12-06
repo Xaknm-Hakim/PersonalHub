@@ -54,8 +54,8 @@ export default async function AssignmentsPage({
         title="Assignments"
         description="Plan coursework, exercises, labs, projects, and deadlines."
       />
-      <div className="grid gap-6 xl:grid-cols-[420px_1fr]">
-        <Card>
+      <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_420px] xl:items-start">
+        <Card className="xl:order-last xl:sticky xl:top-6">
           <CardHeader>
             <CardTitle>
               {editing ? "Edit assignment" : "Create assignment"}
@@ -70,7 +70,7 @@ export default async function AssignmentsPage({
           </CardContent>
         </Card>
         <section>
-          <form className="mb-4 grid gap-3 rounded-lg border bg-card p-3 md:grid-cols-5">
+          <form className="mb-4 grid gap-3 rounded-lg border bg-card p-3 sm:grid-cols-2 2xl:grid-cols-5">
             <Select name="course" defaultValue={params.course ?? ""}>
               <option value="">All courses</option>
               {courses.map((course) => (
