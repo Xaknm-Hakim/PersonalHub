@@ -23,6 +23,7 @@ import {
   tasksHref
 } from "@/features/tasks/filters";
 import { TaskFilterPersistence } from "@/components/task-filter-persistence";
+import { MobileDisclosure } from "@/components/mobile-disclosure";
 import { findProjects } from "@/features/projects/service";
 import { findTags } from "@/features/tags/service";
 import { priorities, taskStatuses } from "@/lib/constants";
@@ -61,6 +62,7 @@ export default async function TasksPage({
       <PageHeader
         title="Tasks"
         description="Capture work quickly, then add detail only when it helps."
+        hideOnMobile
       />
       <TaskFilterPersistence
         query={query}
@@ -68,9 +70,11 @@ export default async function TasksPage({
         reset={p.reset !== undefined}
         edit={edit}
       />
-      <div className="mb-6">
-        <QuickCapture />
-      </div>
+      <MobileDisclosure id="capture" label="New task" focusId="quick-title">
+        <div className="mb-6">
+          <QuickCapture />
+        </div>
+      </MobileDisclosure>
       <div
         className={
           editing
@@ -115,70 +119,83 @@ export default async function TasksPage({
           ) : null}
           {/* Keyed by the active query so uncontrolled controls remount and
               match the URL after client-side navigation. */}
-          <form
-            key={query}
-            action="/tasks"
-            aria-label="Task filters"
-            className="mb-4 grid gap-2 rounded-lg border bg-card p-3 sm:grid-cols-2 2xl:grid-cols-3"
+          <MobileDisclosure
+            id="filters"
+            label="Filters"
+            count={
+              [
+                filters.q,
+                filters.status,
+                filters.priority,
+                filters.tagId
+              ].filter(Boolean).length
+            }
           >
-            <Input
-              name="q"
-              aria-label="Search tasks"
-              placeholder="Search tasks"
-              defaultValue={filters.q ?? ""}
-            />
-            <Select
-              name="status"
-              aria-label="Status filter"
-              defaultValue={filters.status ?? ""}
+            <form
+              key={query}
+              action="/tasks"
+              aria-label="Task filters"
+              className="mb-4 grid gap-2 rounded-lg border bg-card p-3 sm:grid-cols-2 2xl:grid-cols-3"
             >
-              <option value="">All statuses</option>
-              {taskStatuses.map((s) => (
-                <option key={s} value={s}>
-                  {statusLabel(s)}
-                </option>
-              ))}
-            </Select>
-            <Select
-              name="priority"
-              aria-label="Priority filter"
-              defaultValue={filters.priority ?? ""}
-            >
-              <option value="">All priorities</option>
-              {priorities.map((x) => (
-                <option key={x} value={x}>
-                  {x}
-                </option>
-              ))}
-            </Select>
-            <Select
-              name="tagId"
-              aria-label="Tag filter"
-              defaultValue={filters.tagId ?? ""}
-            >
-              <option value="">All tags</option>
-              {tags.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.name}
-                </option>
-              ))}
-            </Select>
-            <Select name="sort" aria-label="Sort" defaultValue={filters.sort}>
-              {taskSorts.map((s) => (
-                <option key={s} value={s}>
-                  Sort: {taskSortLabels[s]}
-                </option>
-              ))}
-            </Select>
-            <div className="flex gap-2 sm:col-span-2 2xl:col-span-1">
-              <Button variant="secondary" className="flex-1">
-                Filter
-              </Button>
-              <Button asChild variant="outline" className="flex-1">
-                <Link href="/tasks?reset=1">Reset filters</Link>
-              </Button>
-            </div>
-          </form>
+              <Input
+                name="q"
+                aria-label="Search tasks"
+                placeholder="Search tasks"
+                defaultValue={filters.q ?? ""}
+              />
+              <Select
+                name="status"
+                aria-label="Status filter"
+                defaultValue={filters.status ?? ""}
+              >
+                <option value="">All statuses</option>
+                {taskStatuses.map((s) => (
+                  <option key={s} value={s}>
+                    {statusLabel(s)}
+                  </option>
+                ))}
+              </Select>
+              <Select
+                name="priority"
+                aria-label="Priority filter"
+                defaultValue={filters.priority ?? ""}
+              >
+                <option value="">All priorities</option>
+                {priorities.map((x) => (
+                  <option key={x} value={x}>
+                    {x}
+                  </option>
+                ))}
+              </Select>
+              <Select
+                name="tagId"
+                aria-label="Tag filter"
+                defaultValue={filters.tagId ?? ""}
+              >
+                <option value="">All tags</option>
+                {tags.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.name}
+                  </option>
+                ))}
+              </Select>
+              <Select name="sort" aria-label="Sort" defaultValue={filters.sort}>
+                {taskSorts.map((s) => (
+                  <option key={s} value={s}>
+                    Sort: {taskSortLabels[s]}
+                  </option>
+                ))}
+              </Select>
+              <div className="flex gap-2 sm:col-span-2 2xl:col-span-1">
+                <Button variant="secondary" className="flex-1">
+                  Filter
+                </Button>
+                <Button asChild variant="outline" className="flex-1">
+                  <Link href="/tasks?reset=1">Reset filters</Link>
+                </Button>
+              </div>
+            </form>
+          </MobileDisclosure>
           {!tasks.length ? (
             <EmptyState
               title="No tasks found"

@@ -12,6 +12,7 @@ import {
   navItemFor
 } from "@/lib/navigation";
 import { cn } from "@/lib/utils";
+import { openSectionEvent } from "@/components/mobile-disclosure";
 
 function BarLink({
   href,
@@ -92,11 +93,12 @@ export function MobileNav() {
             <Link
               href={captureHref}
               onClick={(event) => {
-                // Already on Tasks: focus the field directly, since the mount-time hash check will not run again.
-                // Keep the URL as it is, so filters and ?edit= state survive.
+                // On Tasks, open the capture section in place; the URL and its state stay as they are.
                 if (pathname !== "/tasks") return;
                 event.preventDefault();
-                document.getElementById("quick-title")?.focus();
+                window.dispatchEvent(
+                  new CustomEvent(openSectionEvent, { detail: "capture" })
+                );
               }}
               aria-label="Capture a task"
               className="-mt-5 flex h-14 w-14 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
