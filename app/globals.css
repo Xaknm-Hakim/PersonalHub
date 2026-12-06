@@ -2,54 +2,134 @@
 @tailwind components;
 @tailwind utilities;
 
+/*
+ * v4.0 "Forest & Stone" semantic tokens. Values are HSL triplets (consumed
+ * as hsl(var(--token)) in tailwind.config.ts). Source hex values are noted
+ * beside each token so the palette can be audited against the approved
+ * prototype. Contrast results are asserted in tests/design-tokens.test.ts.
+ */
 :root {
-  --background: 210 20% 98%;
-  --foreground: 222 35% 13%;
-  --card: 0 0% 100%;
-  --card-foreground: 222 35% 13%;
-  --primary: 199 89% 32%;
+  /* Canvas and surfaces */
+  --background: 84 17% 94%; /* #F1F3EE canvas */
+  --card: 0 0% 100%; /* #FFFFFF surface */
+  --card-foreground: 150 18% 17%; /* #24342C */
+  --foreground: 150 18% 17%; /* #24342C primary text */
+  --muted: 100 14% 92%; /* #E9EDE7 subdued panel */
+  --muted-foreground: 138 6% 39%; /* #5E6B62 secondary text */
+  --secondary: 107 18% 90%; /* #E3EAE1 hover and selection */
+  --secondary-foreground: 150 18% 17%;
+  --accent: 107 18% 90%; /* #E3EAE1 hover and selection */
+  --accent-foreground: 150 18% 17%;
+
+  /* Accent: Forest green is reserved for primary action, focus, today and completion */
+  --primary: 151 35% 31%; /* #346B50 */
   --primary-foreground: 0 0% 100%;
-  --secondary: 151 35% 92%;
-  --secondary-foreground: 160 38% 18%;
-  --muted: 210 18% 93%;
-  --muted-foreground: 215 14% 42%;
-  --accent: 35 90% 92%;
-  --accent-foreground: 30 72% 25%;
-  --destructive: 0 72% 48%;
+  --ring: 151 35% 31%; /* #346B50 focus indicator */
+
+  /* Structure */
+  --border: 100 12% 85%; /* #D8DED5 decorative hairline (not for controls) */
+  --input: 136 6% 53%; /* #7F8E83 control border, 3.08:1 on canvas */
+  --control-border: 136 6% 53%; /* #7F8E83 WCAG 1.4.11 control edge */
+
+  /* Status */
+  --destructive: 2 53% 46%; /* #B43D38 overdue and destructive */
   --destructive-foreground: 0 0% 100%;
-  --border: 214 18% 84%;
-  --input: 214 18% 84%;
-  --ring: 199 89% 32%;
+  --warning: 37 66% 33%; /* #8A601C due soon */
+  --warning-foreground: 0 0% 100%;
+
   --radius: 0.5rem;
 }
 
 .dark {
-  --background: 222 30% 8%;
-  --foreground: 210 24% 94%;
-  --card: 222 26% 11%;
-  --card-foreground: 210 24% 94%;
-  --primary: 193 80% 48%;
-  --primary-foreground: 222 35% 9%;
-  --secondary: 162 28% 18%;
-  --secondary-foreground: 152 32% 88%;
-  --muted: 222 18% 16%;
-  --muted-foreground: 215 14% 68%;
-  --accent: 35 45% 20%;
-  --accent-foreground: 35 90% 86%;
-  --destructive: 0 70% 45%;
+  --background: 154 15% 9%; /* #141B18 canvas */
+  --card: 147 15% 15%; /* #202B25 surface */
+  --card-foreground: 129 13% 90%; /* #E1E8E2 */
+  --foreground: 129 13% 90%; /* #E1E8E2 primary text */
+  --muted: 150 16% 13%; /* #1B2520 subdued panel */
+  --muted-foreground: 140 9% 66%; /* #A1B0A6 secondary text */
+  --secondary: 145 17% 19%; /* #293A30 hover and selection */
+  --secondary-foreground: 129 13% 90%;
+  --accent: 145 17% 19%; /* #293A30 hover and selection */
+  --accent-foreground: 129 13% 90%;
+
+  --primary: 145 27% 63%; /* #86B99B */
+  --primary-foreground: 154 15% 9%; /* #141B18 text on accent */
+  --ring: 145 27% 63%; /* #86B99B focus indicator */
+
+  --border: 143 11% 23%; /* #344139 decorative hairline */
+  --input: 141 7% 51%; /* #7A8B80 control border, 4.86:1 canvas, 4.07:1 surface */
+  --control-border: 141 7% 51%; /* #7A8B80 WCAG 1.4.11 control edge */
+
+  --destructive: 2 54% 36%; /* #8E2F2B, white text 8.1:1 */
   --destructive-foreground: 0 0% 100%;
-  --border: 222 18% 22%;
-  --input: 222 18% 24%;
-  --ring: 193 80% 48%;
+  --warning: 40 59% 70%; /* #DFC084 */
+  --warning-foreground: 154 15% 9%;
 }
 
 * {
   border-color: hsl(var(--border));
 }
 
+html {
+  color-scheme: light;
+}
+
+html.dark {
+  color-scheme: dark;
+}
+
 body {
   background: hsl(var(--background));
   color: hsl(var(--foreground));
+  font-family: var(--font-plex), ui-sans-serif, system-ui, sans-serif;
+  font-feature-settings: "kern", "liga";
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Native form controls: keep the checkbox edge at control-border contrast in both themes. */
+input[type="checkbox"],
+input[type="radio"] {
+  appearance: none;
+  width: 1rem;
+  height: 1rem;
+  margin: 0;
+  flex-shrink: 0;
+  border: 1.5px solid hsl(var(--control-border));
+  background-color: hsl(var(--background));
+  border-radius: 0.25rem;
+  vertical-align: -0.125rem;
+  cursor: pointer;
+}
+
+input[type="radio"] {
+  border-radius: 9999px;
+}
+
+input[type="checkbox"]:checked,
+input[type="radio"]:checked {
+  background-color: hsl(var(--primary));
+  border-color: hsl(var(--primary));
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill='none' stroke='%23FFFFFF' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round' d='M3.5 8.5l3 3 6-6.5'/%3E%3C/svg%3E");
+  background-size: 100% 100%;
+  background-repeat: no-repeat;
+}
+
+input[type="radio"]:checked {
+  background-image: radial-gradient(
+    circle,
+    hsl(var(--primary-foreground)) 0 2.5px,
+    transparent 3px
+  );
+}
+
+.dark input[type="checkbox"]:checked {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill='none' stroke='%23141B18' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round' d='M3.5 8.5l3 3 6-6.5'/%3E%3C/svg%3E");
+}
+
+input[type="checkbox"]:focus-visible,
+input[type="radio"]:focus-visible {
+  outline: 2px solid hsl(var(--ring));
+  outline-offset: 2px;
 }
 
 a {
