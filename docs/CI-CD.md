@@ -4,7 +4,7 @@
 
 Phase 2C.1 added application CI and a controlled, build-only GitHub Actions publication path. The build role still cannot deploy images, invoke Systems Manager, read production secrets, run production migrations, or restart production.
 
-Phase 2C.2 added a separate manual `workflow_dispatch` deployment through a constrained SSM document and a host-owned transactional helper. Phase 2C.3 composed those workflows into an automatic release chain after successful CI on a `main` push. Since December 2026 that chain is publication-only: successful `main` CI publishes and verifies the exact image, and production promotion is always an explicit manual `workflow_dispatch` of the deployment workflow.
+Phase 2C.2 added a separate manual `workflow_dispatch` deployment through a constrained SSM document and a host-owned transactional helper. Phase 2C.3 composed those workflows into an automatic release chain after successful CI on a `main` push. In December 2026 the owner restored automatic production release. A `main` push that passes CI and the MCP adapter gate is published, verified, and deployed automatically with `current-main` promotion. Manual dispatch of the deployment workflow remains for recovery and rollback.
 
 ## Repository and action integrity
 
@@ -121,11 +121,11 @@ The workflow never publishes or treats `latest` as a deployment identity. ECR ta
 
 ECR can scan only after an image has been uploaded. A failed scan therefore leaves an immutable but rejected candidate in the repository. The separate Phase 2C.2 deployment workflow independently requires a completed scan with zero Critical findings before selecting any digest.
 
-A successful publication, manual or automatic, only creates a verified candidate artifact. Nothing deploys it until an operator dispatches the deployment workflow.
+A successful publication creates a verified candidate artifact. Automatic releases deploy it through the release workflow; a manual `publish-image.yml` run creates an artifact and deploys nothing.
 
 ## Production deployment
 
-`.github/workflows/deploy-production.yml` runs only through `workflow_dispatch` on `main`; no workflow calls it. It requires an exact lowercase 40-character Git SHA and a `promotion` input. Before sending an SSM command it proves that the commit exists and is reachable from `main`, the immutable ECR tag exists, exactly one `linux/arm64` image manifest exists, source and revision labels match, scanning is complete, and Critical findings are zero.
+`.github/workflows/deploy-production.yml` has two entry points and no push, pull request or `workflow_run` trigger: `workflow_dispatch` on `main` (manual promotion or rollback), and `workflow_call` from `release-production.yml` (automatic `current-main` only; `rollback` is refused on that path). It requires an exact lowercase 40-character Git SHA and a `promotion` input. Before sending an SSM command it proves that the commit exists and is reachable from `main`, the immutable ECR tag exists, exactly one `linux/arm64` image manifest exists, source and revision labels match, scanning is complete, and Critical findings are zero.
 
 `promotion` is one of:
 
@@ -155,28 +155,40 @@ The helper's 2,900-second run budget, SSM's 120-second delivery and 3,600-second
 
 If post-switch application health fails, the helper atomically restores the prior immutable release, recreates only the app, and reports whether application rollback recovered health. It never automatically restores PostgreSQL. A migration may not be backward compatible with the previous application; if rollback health fails, the database remains untouched, the pre-deployment S3 backup remains the recovery anchor, and an operator must perform a separately reviewed recovery.
 
-## Automatic image publication
+## Automatic production release
 
-`.github/workflows/release-production.yml` (named "Automatic image publication") listens only for completion of the workflow named `CI` on `main`. It accepts only a successful push run, captures that run's exact `head_sha`, and passes it explicitly to the publication workflow. It never deploys:
+`.github/workflows/release-production.yml` (named "Automatic production release") listens only for completion of the workflow named `CI` on `main`. It accepts only a successful push run and binds every later stage to that run's exact `head_sha`:
 
 ```text
 main push SHA
-  -> CI for that SHA
-  -> publish-image(image_sha = CI head SHA)
-  -> provenance, SBOM, platform, label, and scan verification
-  -> summary with the promotion command                (production unchanged)
-
-operator: deploy-production(image_sha, promotion = current-main | rollback)
-  -> commit-on-main and promotion-rule checks
-  -> immutable candidate and scan verification
-  -> current-main re-read
-  -> constrained SSM deployment
-  -> host backup, migration, app switch, and health checks
+  -> CI for that SHA succeeded                      (gate, job 1)
+  -> MCP adapter run for that SHA completed success (gate, job 1; waits up to 30 min)
+  -> publish-image(image_sha = CI head SHA)         (job 2)
+       provenance, SBOM, platform, label, and scan verification
+  -> deploy-production(image_sha, promotion = current-main) via workflow_call (job 3)
+       commit-on-main and promotion-rule checks
+       immutable candidate and scan verification
+       current-main re-read: if main moved, SUPERSEDED, no production command
+       constrained SSM deployment
+       host backup, migration, app switch, and health checks
+  -> summary: publication result, digests, production outcome
 ```
 
-Neither workflow derives a SHA from its checkout or from the mutable branch name. Publication checks out the explicit SHA, image tags and labels use it, deployment verifies it, and the SSM document receives only that SHA.
+Superseded candidates are skipped, not deployed. If `main` advances after a CI run, that older commit either stops at the pre-invocation re-read (`SUPERSEDED`) or, if its MCP adapter run was cancelled by the newer push, fails the gate. In both cases the newer commit's own CI, publication and deployment continue. Every production step is a reviewed workflow step; the helper's disk, backup, migration, health and rollback-retention gates are unchanged.
 
-Publication runs share the `personalhub-production-release` concurrency group with `cancel-in-progress: false`; deployments share `personalhub-production-deploy`. No GitHub Environment approval is configured. Both workflows use only `contents: read` and `id-token: write` and assume the existing build and deploy roles respectively. The AWS OIDC trust (`ref:refs/heads/main`) and the constrained SSM document are unchanged; this change only removes the automatic caller.
+Failure handling:
+
+- A failed or unknown deployment is never retried automatically. A polling timeout or an unexpected SSM status is `deployment-outcome=UNKNOWN`, and the host refuses later deployments until reconciled (see below).
+- The release summary states the production outcome, including `FAILED or UNKNOWN outcome` with the reconcile reminder.
+- Rollback is never automatic. The automatic path refuses `rollback`, and the deployment workflow's `rollback` input is reachable only by manual dispatch.
+
+Concurrency: the publish job holds `personalhub-production-release` and the deploy job holds `personalhub-production-deploy`; both use `cancel-in-progress: false`, so an active deployment is never cancelled. The group is on the publish job, not the workflow, so a failed or cancelled CI run never enters it and cannot displace a pending valid release.
+
+Overlap with an unresolved outcome: the host helper takes a non-blocking lock (`/run/lock/personalhub-deploy.lock`) for every run, so a later automatic deployment is refused while an earlier helper run is still active. A backup or migration left `UNKNOWN` writes the unreconciled marker, and all later deployments are refused until reconciled. GitHub keeps no record of a poll-timeout `UNKNOWN`; the host lock and terminal helper state are the authority. Adding a GitHub-side block would need a new read permission, which is not part of this change. A newer pending release replaces an older pending one, which is the intended supersession. No GitHub Environment approval is configured.
+
+Permissions: the release gate job adds `actions: read` (read-only, to read the MCP adapter run). Publication uses `contents: read` and `id-token: write` with the build role; deployment uses `contents: read` and `id-token: write` with the deploy role. The AWS OIDC trust (`ref:refs/heads/main`), IAM boundaries, and the constrained SSM document are unchanged.
+
+Known limitation: the MCP adapter workflow cancels an earlier `main` run when a newer push arrives (its `cancel-in-progress` is `true`). A release whose MCP run was cancelled therefore fails the gate and is not released, rather than being skipped. A follow-up may make the MCP run non-cancelling on `main`.
 
 ## Operator commands
 
@@ -193,4 +205,4 @@ gh workflow run deploy-production.yml --ref main -f image_sha=<older-main-sha> -
 gh run list --workflow deploy-production.yml
 ```
 
-A normal `main` push publishes automatically but never deploys. To release, wait for publication to succeed, then dispatch `deploy-production.yml` with the main-head SHA and `promotion=current-main`. Use `promotion=rollback` only for a reviewed return to an earlier main-history image.
+A `main` push that passes CI deploys automatically; no operator action is needed. Watch the `Automatic production release` run and its summary. Use manual dispatch only for recovery: `promotion=current-main` for the main head after an automatic failure was reconciled, or `promotion=rollback` for a reviewed return to an earlier main-history image.
