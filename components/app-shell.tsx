@@ -92,7 +92,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 <PanelLeftOpen className="h-4 w-4" aria-hidden="true" />
               )}
             </Button>
-            <PaletteTrigger />
+            <PaletteTrigger variant="icon" className="lg:hidden" />
             <ThemeToggle />
             <form action={logoutAction}>
               <Button
@@ -105,6 +105,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               </Button>
             </form>
           </div>
+        </div>
+        <div className="hidden px-3 pt-3 lg:block">
+          <PaletteTrigger variant={sidebarOpen ? "row" : "icon"} />
         </div>
         <nav aria-label="Modules" className="hidden p-3 lg:block lg:space-y-1">
           {navItems.map((item) => {

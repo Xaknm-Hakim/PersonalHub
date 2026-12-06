@@ -69,19 +69,46 @@ function captureInPlace() {
   focusWhenPresent(captureFieldId);
 }
 
-/** Shell trigger for the palette. Its focus returns to the button on close. */
-export function PaletteTrigger() {
+/**
+ * Shell trigger for the palette. "row" shows a labelled sidebar row; "icon" is
+ * the compact form. Focus returns to the trigger when the palette closes.
+ */
+export function PaletteTrigger({
+  variant,
+  className
+}: {
+  variant: "row" | "icon";
+  className?: string;
+}) {
+  const open = () => window.dispatchEvent(new Event(openPaletteEvent));
+  if (variant === "icon") {
+    return (
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon"
+        aria-label="Open command palette"
+        title="Open command palette (Cmd K or Ctrl K)"
+        onClick={open}
+        className={className}
+      >
+        <Command className="h-4 w-4" aria-hidden="true" />
+      </Button>
+    );
+  }
   return (
-    <Button
+    <button
       type="button"
-      variant="ghost"
-      size="icon"
-      aria-label="Open command palette"
+      onClick={open}
       title="Open command palette (Cmd K or Ctrl K)"
-      onClick={() => window.dispatchEvent(new Event(openPaletteEvent))}
+      className={cn(
+        "flex w-full items-center gap-2 rounded-md border px-3 py-2 text-sm font-medium text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        className
+      )}
     >
-      <Command className="h-4 w-4" aria-hidden="true" />
-    </Button>
+      <Command className="h-4 w-4 shrink-0" aria-hidden="true" />
+      <span>Commands</span>
+    </button>
   );
 }
 

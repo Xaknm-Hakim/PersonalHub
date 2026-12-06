@@ -145,7 +145,7 @@ await check(
   "shell trigger opens the palette and restores focus to it",
   async () => {
     await page.goto("/notes", { waitUntil: "networkidle" });
-    const trigger = page.getByRole("button", { name: "Open command palette" });
+    const trigger = page.getByRole("button", { name: "Commands", exact: true });
     await trigger.click();
     await input.waitFor();
     await page.keyboard.press("Escape");
@@ -153,7 +153,7 @@ await check(
       (sel) => document.querySelector(sel)?.open === false,
       palette
     );
-    assert.equal(await activeLabel(), "Open command palette");
+    assert.equal(await activeLabel(), "Commands");
   }
 );
 
