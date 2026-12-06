@@ -115,9 +115,18 @@ class WorkflowStructureTests(unittest.TestCase):
         self.assertIn('"completed success"', script)
 
     def test_release_concurrency_never_cancels(self):
-        for workflow in (load(RELEASE), load(DEPLOY)):
-            self.assertFalse(workflow["concurrency"]["cancel-in-progress"])
+        self.assertFalse(load(DEPLOY)["concurrency"]["cancel-in-progress"])
         self.assertEqual(load(DEPLOY)["concurrency"]["group"], "personalhub-production-deploy")
+        publish = load(RELEASE)["jobs"]["publish"]["concurrency"]
+        self.assertEqual(publish, {"group": "personalhub-production-release", "cancel-in-progress": False})
+
+    def test_failed_or_cancelled_ci_cannot_enter_the_release_group(self):
+        release = load(RELEASE)
+        self.assertNotIn("concurrency", release)
+        gate = release["jobs"]["require-green-main-ci"]
+        self.assertNotIn("concurrency", gate)
+        # Only the publish job, which needs a successful CI gate, takes the group.
+        self.assertEqual(release["jobs"]["publish"]["needs"], "require-green-main-ci")
 
     def test_only_reviewed_triggers_can_request_aws_credentials(self):
         allowed = {"workflow_dispatch", "workflow_call", "workflow_run"}

@@ -27,10 +27,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: personalhub-production-release
-  cancel-in-progress: false
-
 jobs:
   require-green-main-ci:
     name: Require successful main CI and MCP adapter
@@ -110,6 +106,12 @@ jobs:
   publish:
     name: Publish and verify exact CI revision
     needs: require-green-main-ci
+    # Concurrency is on this job, not the workflow: a failed or cancelled CI
+    # run's release never enters the group, so it cannot displace a pending
+    # valid release. Pending publications are superseded by newer ones.
+    concurrency:
+      group: personalhub-production-release
+      cancel-in-progress: false
     permissions:
       contents: read
       id-token: write

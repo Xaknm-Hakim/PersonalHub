@@ -182,7 +182,9 @@ Failure handling:
 - The release summary states the production outcome, including `FAILED or UNKNOWN outcome` with the reconcile reminder.
 - Rollback is never automatic. The automatic path refuses `rollback`, and the deployment workflow's `rollback` input is reachable only by manual dispatch.
 
-Concurrency: publication runs share `personalhub-production-release`, deployments share `personalhub-production-deploy`, and both use `cancel-in-progress: false`, so an active deployment is never cancelled. A newer pending release replaces an older pending one, which is the intended supersession. No GitHub Environment approval is configured.
+Concurrency: the publish job holds `personalhub-production-release` and the deploy job holds `personalhub-production-deploy`; both use `cancel-in-progress: false`, so an active deployment is never cancelled. The group is on the publish job, not the workflow, so a failed or cancelled CI run never enters it and cannot displace a pending valid release.
+
+Overlap with an unresolved outcome: the host helper takes a non-blocking lock (`/run/lock/personalhub-deploy.lock`) for every run, so a later automatic deployment is refused while an earlier helper run is still active. A backup or migration left `UNKNOWN` writes the unreconciled marker, and all later deployments are refused until reconciled. GitHub keeps no record of a poll-timeout `UNKNOWN`; the host lock and terminal helper state are the authority. Adding a GitHub-side block would need a new read permission, which is not part of this change. A newer pending release replaces an older pending one, which is the intended supersession. No GitHub Environment approval is configured.
 
 Permissions: the release gate job adds `actions: read` (read-only, to read the MCP adapter run). Publication uses `contents: read` and `id-token: write` with the build role; deployment uses `contents: read` and `id-token: write` with the deploy role. The AWS OIDC trust (`ref:refs/heads/main`), IAM boundaries, and the constrained SSM document are unchanged.
 
