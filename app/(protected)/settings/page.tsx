@@ -117,7 +117,7 @@ export default async function SettingsPage({
   const statusMessage = googleMessage(params);
   return (
     <>
-      <PageHeader title="Settings / About" description="PersonalHub 0.1.0" />
+      <PageHeader title="Settings / About" description="PersonalHub 4.0.0" />
       <div className="grid gap-6 xl:grid-cols-2">
         <Card>
           <CardHeader>

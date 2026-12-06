@@ -55,7 +55,10 @@ export default async function AssignmentsPage({
         description="Plan coursework, exercises, labs, projects, and deadlines."
       />
       <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_420px] xl:items-start">
-        <Card className="xl:order-last xl:sticky xl:top-6">
+        <Card
+          id="editor"
+          className="order-last scroll-mt-6 xl:order-last xl:sticky xl:top-6"
+        >
           <CardHeader>
             <CardTitle>
               {editing ? "Edit assignment" : "Create assignment"}
@@ -129,7 +132,7 @@ export default async function AssignmentsPage({
                       <div className="flex flex-wrap items-start justify-between gap-3">
                         <div>
                           <Link
-                            href={`/assignments?edit=${assignment.id}`}
+                            href={`/assignments?edit=${assignment.id}#editor`}
                             className="font-medium hover:underline"
                           >
                             {assignment.courseCode}: {assignment.title}

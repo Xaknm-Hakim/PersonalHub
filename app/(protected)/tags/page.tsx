@@ -20,7 +20,10 @@ export default async function TagsPage() {
         description="Group related work across tasks, assignments, and notes."
       />
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_320px] lg:items-start">
-        <Card className="lg:order-last lg:sticky lg:top-6">
+        <Card
+          id="editor"
+          className="order-last scroll-mt-6 lg:order-last lg:sticky lg:top-6"
+        >
           <CardContent className="p-4">
             <MutationForm action={createTagAction} className="space-y-3">
               <Input

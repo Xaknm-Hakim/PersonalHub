@@ -124,6 +124,12 @@ await check(
 );
 
 await check("capture on Tasks keeps an open editor", async () => {
+  // Create a task first, so the check does not depend on earlier browser scripts.
+  await page.goto("/tasks", { waitUntil: "networkidle" });
+  await page.fill("#quick-title", `Palette check ${Date.now()}`);
+  await page.getByRole("button", { name: "Add task" }).click();
+  await page.waitForURL(/\/tasks/);
+  await page.waitForLoadState("networkidle");
   const editHref = await page.evaluate(() => {
     const a = [...document.querySelectorAll("a")].find((x) =>
       (x.getAttribute("href") || "").includes("edit=")

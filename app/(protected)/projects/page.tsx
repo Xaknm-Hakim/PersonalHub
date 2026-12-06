@@ -27,7 +27,7 @@ const sortOptions = [
 ] as const;
 
 function projectHref(project: Project) {
-  return `/projects?edit=${project.id}`;
+  return `/projects?edit=${project.id}#editor`;
 }
 
 export default async function ProjectsPage({
@@ -62,7 +62,10 @@ export default async function ProjectsPage({
         description="Private memory and control panel for personal, technical, academic, operations, and lab projects."
       />
       <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_430px] xl:items-start">
-        <Card className="xl:order-last xl:sticky xl:top-6">
+        <Card
+          id="editor"
+          className="order-last scroll-mt-6 xl:order-last xl:sticky xl:top-6"
+        >
           <CardHeader>
             <CardTitle>{editing ? "Edit project" : "Create project"}</CardTitle>
           </CardHeader>
