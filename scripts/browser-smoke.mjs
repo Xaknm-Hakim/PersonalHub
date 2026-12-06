@@ -538,8 +538,10 @@ try {
 
   // Create through the full task form while filtered.
   // The full create form lives behind the "Add details" disclosure on the Tasks page.
-  await page.getByText("Add details", { exact: true }).click();
-  const createForm = page.locator('form:has(button:text-is("Create task"))');
+  await page.locator("summary:visible", { hasText: "Add details" }).click();
+  const createForm = page.locator(
+    'form:has(button:text-is("Create task")):visible'
+  );
   await createForm.locator('input[name="title"]').fill(`${filterMarker} delta`);
   await createForm.getByRole("button", { name: "Create task" }).click();
   await page.getByRole("link", { name: `${filterMarker} delta` }).waitFor();

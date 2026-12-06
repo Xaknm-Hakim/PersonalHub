@@ -12,7 +12,7 @@ import {
   navItemFor
 } from "@/lib/navigation";
 import { cn } from "@/lib/utils";
-import { openSectionEvent } from "@/components/mobile-disclosure";
+import { openSectionEvent } from "@/components/mobile-sections";
 
 function BarLink({
   href,

@@ -23,7 +23,11 @@ import {
   tasksHref
 } from "@/features/tasks/filters";
 import { TaskFilterPersistence } from "@/components/task-filter-persistence";
-import { MobileDisclosure } from "@/components/mobile-disclosure";
+import {
+  MobilePanel,
+  MobileSectionsProvider,
+  MobileToolbar
+} from "@/components/mobile-sections";
 import { findProjects } from "@/features/projects/service";
 import { findTags } from "@/features/tags/service";
 import { priorities, taskStatuses } from "@/lib/constants";
@@ -57,225 +61,249 @@ export default async function TasksPage({
   if (edit && !editing) notFound();
   const tasks = sortTasks(found, filters.sort);
   const filtered = query !== "";
+  const filterCount = [
+    filters.q,
+    filters.status,
+    filters.priority,
+    filters.tagId
+  ].filter(Boolean).length;
+
   return (
-    <>
-      <PageHeader
-        title="Tasks"
-        description="Capture work quickly, then add detail only when it helps."
-        hideOnMobile
-      />
-      <TaskFilterPersistence
-        query={query}
-        explicit={hasExplicitTaskFilters(p)}
-        reset={p.reset !== undefined}
-        edit={edit}
-      />
-      <MobileDisclosure id="capture" label="New task" focusId="quick-title">
-        <div className="mb-6">
-          <QuickCapture />
-        </div>
-      </MobileDisclosure>
-      <div
-        className={
-          editing
-            ? "grid gap-6 xl:grid-cols-[minmax(0,1fr)_380px] xl:items-start"
-            : ""
-        }
-      >
-        {editing ? (
-          <aside className="fixed inset-x-0 bottom-16 z-30 max-h-[70vh] overflow-y-auto rounded-t-xl border-t bg-card shadow-lg xl:sticky xl:top-6 xl:bottom-auto xl:z-auto xl:max-h-none xl:overflow-visible xl:rounded-none xl:border-0 xl:shadow-none min-w-0">
-            <Card>
-              <CardHeader>
-                <CardTitle>Edit task</CardTitle>
-              </CardHeader>
-              <CardContent>
-                <TaskForm
-                  key={editing.id}
-                  task={editing}
-                  cancelHref={tasksHref(filters)}
-                  projects={projects}
-                  tags={tags}
-                />
-              </CardContent>
-            </Card>
-          </aside>
-        ) : null}
-        <section className={`min-w-0 ${editing ? "pb-[70vh] xl:pb-0" : ""}`}>
-          {!editing ? (
-            <details className="mb-4 rounded-xl border bg-card">
-              <summary className="cursor-pointer rounded-xl px-4 py-3 text-sm font-medium hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
-                Add details
-              </summary>
-              <div className="border-t p-4">
-                <TaskForm
-                  key="new-task"
-                  task={null}
-                  cancelHref={tasksHref(filters)}
-                  projects={projects}
-                  tags={tags}
-                />
-              </div>
-            </details>
-          ) : null}
-          {/* Keyed by the active query so uncontrolled controls remount and
-              match the URL after client-side navigation. */}
-          <MobileDisclosure
-            id="filters"
-            label="Filters"
-            count={
-              [
-                filters.q,
-                filters.status,
-                filters.priority,
-                filters.tagId
-              ].filter(Boolean).length
-            }
-          >
-            <form
-              key={query}
-              action="/tasks"
-              aria-label="Task filters"
-              className="mb-4 grid gap-2 rounded-lg border bg-card p-3 sm:grid-cols-2 2xl:grid-cols-3"
-            >
-              <Input
-                name="q"
-                aria-label="Search tasks"
-                placeholder="Search tasks"
-                defaultValue={filters.q ?? ""}
+    <MobileSectionsProvider
+      openOnHash={{ hash: "#quick-title", id: "capture" }}
+    >
+      <div className="-mt-3 sm:mt-0">
+        <PageHeader
+          title="Tasks"
+          description="Capture work quickly, then add detail only when it helps."
+          hideOnMobile
+        />
+        <TaskFilterPersistence
+          query={query}
+          explicit={hasExplicitTaskFilters(p)}
+          reset={p.reset !== undefined}
+          edit={edit}
+        />
+        <MobileToolbar
+          items={[
+            { id: "capture", label: "New task" },
+            { id: "filters", label: "Filters", count: filterCount }
+          ]}
+        />
+        <MobilePanel id="capture" label="New task" focusId="quick-title">
+          <div className="sm:mb-6">
+            <QuickCapture />
+          </div>
+          <details className="mb-6 mt-3 rounded-xl border bg-card sm:hidden">
+            <summary className="cursor-pointer rounded-xl px-4 py-3 text-sm font-medium hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
+              Add details
+            </summary>
+            <div className="border-t p-4">
+              <TaskForm
+                key="new-task-mobile"
+                task={null}
+                cancelHref={tasksHref(filters)}
+                projects={projects}
+                tags={tags}
               />
-              <Select
-                name="status"
-                aria-label="Status filter"
-                defaultValue={filters.status ?? ""}
-              >
-                <option value="">All statuses</option>
-                {taskStatuses.map((s) => (
-                  <option key={s} value={s}>
-                    {statusLabel(s)}
-                  </option>
-                ))}
-              </Select>
-              <Select
-                name="priority"
-                aria-label="Priority filter"
-                defaultValue={filters.priority ?? ""}
-              >
-                <option value="">All priorities</option>
-                {priorities.map((x) => (
-                  <option key={x} value={x}>
-                    {x}
-                  </option>
-                ))}
-              </Select>
-              <Select
-                name="tagId"
-                aria-label="Tag filter"
-                defaultValue={filters.tagId ?? ""}
-              >
-                <option value="">All tags</option>
-                {tags.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.name}
-                  </option>
-                ))}
-              </Select>
-              <Select name="sort" aria-label="Sort" defaultValue={filters.sort}>
-                {taskSorts.map((s) => (
-                  <option key={s} value={s}>
-                    Sort: {taskSortLabels[s]}
-                  </option>
-                ))}
-              </Select>
-              <div className="flex gap-2 sm:col-span-2 2xl:col-span-1">
-                <Button variant="secondary" className="flex-1">
-                  Filter
-                </Button>
-                <Button asChild variant="outline" className="flex-1">
-                  <Link href="/tasks?reset=1">Reset filters</Link>
-                </Button>
-              </div>
-            </form>
-          </MobileDisclosure>
-          {!tasks.length ? (
-            <EmptyState
-              title="No tasks found"
-              message={
-                filtered
-                  ? "No tasks match these filters. Reset filters to see everything."
-                  : "Capture a task to get started."
-              }
-            />
-          ) : (
-            <div className="divide-y rounded-xl border bg-card">
-              {tasks.map((t) => {
-                const overdue =
-                  !isClosed("task", t.status) && isBeforeToday(t.dueDate);
-                const selected = editing?.id === t.id;
-                return (
-                  <div
-                    key={t.id}
-                    className={`rounded-lg px-4 py-3 ${selected ? "bg-accent/60" : ""}`}
-                  >
-                    <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-2">
-                      <div className="min-w-0 flex-1">
-                        <Link
-                          href={tasksHref(filters, { edit: t.id })}
-                          aria-current={selected ? "true" : undefined}
-                          className="font-medium hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                        >
-                          {t.title}
-                        </Link>
-                        {t.description && (
-                          <p className="mt-0.5 line-clamp-2 text-sm text-muted-foreground">
-                            {t.description}
-                          </p>
-                        )}
-                        <p className="mt-0.5 text-sm text-muted-foreground">
-                          Due {formatDate(t.dueDate)}
-                          {t.project ? ` · ${t.project.title}` : ""}
-                        </p>
-                        {t.tags.length ? (
-                          <div className="mt-1.5 flex flex-wrap gap-1">
-                            {t.tags.map((x) => (
-                              <Badge key={x.id}>{x.name}</Badge>
-                            ))}
-                          </div>
-                        ) : null}
-                      </div>
-                      <div className="flex flex-wrap gap-1.5">
-                        <Badge>{statusLabel(t.status)}</Badge>
-                        <Badge className={priorityClass(t.priority)}>
-                          {t.priority}
-                        </Badge>
-                        {overdue && (
-                          <Badge className="border-destructive text-destructive">
-                            Overdue
-                          </Badge>
-                        )}
-                      </div>
-                    </div>
-                    <div className="mt-2 flex flex-wrap gap-2">
-                      {t.status !== "done" && (
-                        <MutationForm action={completeTaskAction}>
-                          <input type="hidden" name="id" value={t.id} />
-                          <Button
-                            size="sm"
-                            variant="secondary"
-                            className="min-h-11 sm:min-h-8"
-                          >
-                            Complete
-                          </Button>
-                        </MutationForm>
-                      )}
-                      <DeleteControl action={deleteTaskAction} id={t.id} />
-                    </div>
-                  </div>
-                );
-              })}
             </div>
-          )}
-        </section>
+          </details>
+        </MobilePanel>
+        <div
+          className={
+            editing
+              ? "grid gap-6 xl:grid-cols-[minmax(0,1fr)_380px] xl:items-start"
+              : ""
+          }
+        >
+          {editing ? (
+            <aside className="fixed inset-x-0 bottom-16 z-30 max-h-[70vh] overflow-y-auto rounded-t-xl border-t bg-card shadow-lg xl:sticky xl:top-6 xl:bottom-auto xl:z-auto xl:max-h-none xl:overflow-visible xl:rounded-none xl:border-0 xl:shadow-none min-w-0">
+              <Card>
+                <CardHeader>
+                  <CardTitle>Edit task</CardTitle>
+                </CardHeader>
+                <CardContent>
+                  <TaskForm
+                    key={editing.id}
+                    task={editing}
+                    cancelHref={tasksHref(filters)}
+                    projects={projects}
+                    tags={tags}
+                  />
+                </CardContent>
+              </Card>
+            </aside>
+          ) : null}
+          <section className={`min-w-0 ${editing ? "pb-[70vh] xl:pb-0" : ""}`}>
+            {!editing ? (
+              <details className="mb-4 hidden rounded-xl border bg-card sm:block">
+                <summary className="cursor-pointer rounded-xl px-4 py-3 text-sm font-medium hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
+                  Add details
+                </summary>
+                <div className="border-t p-4">
+                  <TaskForm
+                    key="new-task"
+                    task={null}
+                    cancelHref={tasksHref(filters)}
+                    projects={projects}
+                    tags={tags}
+                  />
+                </div>
+              </details>
+            ) : null}
+            {/* Keyed by the active query so uncontrolled controls remount and
+              match the URL after client-side navigation. */}
+            <MobilePanel id="filters" label="Filters">
+              <form
+                key={query}
+                action="/tasks"
+                aria-label="Task filters"
+                className="mb-4 grid gap-2 rounded-lg border bg-card p-3 sm:grid-cols-2 2xl:grid-cols-3"
+              >
+                <Input
+                  name="q"
+                  aria-label="Search tasks"
+                  placeholder="Search tasks"
+                  defaultValue={filters.q ?? ""}
+                />
+                <Select
+                  name="status"
+                  aria-label="Status filter"
+                  defaultValue={filters.status ?? ""}
+                >
+                  <option value="">All statuses</option>
+                  {taskStatuses.map((s) => (
+                    <option key={s} value={s}>
+                      {statusLabel(s)}
+                    </option>
+                  ))}
+                </Select>
+                <Select
+                  name="priority"
+                  aria-label="Priority filter"
+                  defaultValue={filters.priority ?? ""}
+                >
+                  <option value="">All priorities</option>
+                  {priorities.map((x) => (
+                    <option key={x} value={x}>
+                      {x}
+                    </option>
+                  ))}
+                </Select>
+                <Select
+                  name="tagId"
+                  aria-label="Tag filter"
+                  defaultValue={filters.tagId ?? ""}
+                >
+                  <option value="">All tags</option>
+                  {tags.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.name}
+                    </option>
+                  ))}
+                </Select>
+                <Select
+                  name="sort"
+                  aria-label="Sort"
+                  defaultValue={filters.sort}
+                >
+                  {taskSorts.map((s) => (
+                    <option key={s} value={s}>
+                      Sort: {taskSortLabels[s]}
+                    </option>
+                  ))}
+                </Select>
+                <div className="flex gap-2 sm:col-span-2 2xl:col-span-1">
+                  <Button variant="secondary" className="flex-1">
+                    Filter
+                  </Button>
+                  <Button asChild variant="outline" className="flex-1">
+                    <Link href="/tasks?reset=1">Reset filters</Link>
+                  </Button>
+                </div>
+              </form>
+            </MobilePanel>
+            {!tasks.length ? (
+              <EmptyState
+                title="No tasks found"
+                message={
+                  filtered
+                    ? "No tasks match these filters. Reset filters to see everything."
+                    : "Capture a task to get started."
+                }
+              />
+            ) : (
+              <div className="divide-y rounded-xl border bg-card">
+                {tasks.map((t) => {
+                  const overdue =
+                    !isClosed("task", t.status) && isBeforeToday(t.dueDate);
+                  const selected = editing?.id === t.id;
+                  return (
+                    <div
+                      key={t.id}
+                      className={`rounded-lg px-4 py-3 ${selected ? "bg-accent/60" : ""}`}
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-2">
+                        <div className="min-w-0 flex-1">
+                          <Link
+                            href={tasksHref(filters, { edit: t.id })}
+                            aria-current={selected ? "true" : undefined}
+                            className="font-medium hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                          >
+                            {t.title}
+                          </Link>
+                          {t.description && (
+                            <p className="mt-0.5 line-clamp-2 text-sm text-muted-foreground">
+                              {t.description}
+                            </p>
+                          )}
+                          <p className="mt-0.5 text-sm text-muted-foreground">
+                            Due {formatDate(t.dueDate)}
+                            {t.project ? ` · ${t.project.title}` : ""}
+                          </p>
+                          {t.tags.length ? (
+                            <div className="mt-1.5 flex flex-wrap gap-1">
+                              {t.tags.map((x) => (
+                                <Badge key={x.id}>{x.name}</Badge>
+                              ))}
+                            </div>
+                          ) : null}
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          <Badge>{statusLabel(t.status)}</Badge>
+                          <Badge className={priorityClass(t.priority)}>
+                            {t.priority}
+                          </Badge>
+                          {overdue && (
+                            <Badge className="border-destructive text-destructive">
+                              Overdue
+                            </Badge>
+                          )}
+                        </div>
+                      </div>
+                      <div className="mt-2 flex flex-wrap gap-2">
+                        {t.status !== "done" && (
+                          <MutationForm action={completeTaskAction}>
+                            <input type="hidden" name="id" value={t.id} />
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              className="min-h-11 sm:min-h-8"
+                            >
+                              Complete
+                            </Button>
+                          </MutationForm>
+                        )}
+                        <DeleteControl action={deleteTaskAction} id={t.id} />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        </div>
       </div>
-    </>
+    </MobileSectionsProvider>
   );
 }
