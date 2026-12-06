@@ -13,6 +13,16 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { findTasks, taskById } from "@/features/tasks/service";
+import {
+  hasExplicitTaskFilters,
+  parseTaskFilters,
+  sortTasks,
+  taskFilterQuery,
+  taskSortLabels,
+  taskSorts,
+  tasksHref
+} from "@/features/tasks/filters";
+import { TaskFilterPersistence } from "@/components/task-filter-persistence";
 import { findProjects } from "@/features/projects/service";
 import { findTags } from "@/features/tags/service";
 import { priorities, taskStatuses } from "@/lib/constants";
@@ -26,27 +36,37 @@ import {
 export default async function TasksPage({
   searchParams
 }: {
-  searchParams: Promise<{
-    status?: string;
-    priority?: string;
-    q?: string;
-    tagId?: string;
-    edit?: string;
-  }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const p = await searchParams;
-  const [tasks, editing, projects, tags] = await Promise.all([
-    findTasks(p),
-    p.edit ? taskById(p.edit) : null,
-    findProjects(),
-    findTags()
+  const edit = typeof p.edit === "string" && p.edit ? p.edit : undefined;
+  const tags = await findTags();
+  // Unknown status/priority/tag values are dropped so the controls always
+  // describe the filter that produced the list.
+  const filters = parseTaskFilters(
+    p,
+    tags.map((t) => t.id)
+  );
+  const query = taskFilterQuery(filters);
+  const [found, editing, projects] = await Promise.all([
+    findTasks(filters),
+    edit ? taskById(edit) : null,
+    findProjects()
   ]);
-  if (p.edit && !editing) notFound();
+  if (edit && !editing) notFound();
+  const tasks = sortTasks(found, filters.sort);
+  const filtered = query !== "";
   return (
     <>
       <PageHeader
         title="Tasks"
         description="Capture work quickly, then add detail only when it helps."
+      />
+      <TaskFilterPersistence
+        query={query}
+        explicit={hasExplicitTaskFilters(p)}
+        reset={p.reset !== undefined}
+        edit={edit}
       />
       <div className="mb-6">
         <QuickCapture />
@@ -60,19 +80,32 @@ export default async function TasksPage({
             <TaskForm
               key={editing?.id ?? "new-task"}
               task={editing}
+              cancelHref={tasksHref(filters)}
               projects={projects}
               tags={tags}
             />
           </CardContent>
         </Card>
         <section>
-          <form className="mb-4 grid gap-2 rounded-lg border bg-card p-3 sm:grid-cols-2 lg:grid-cols-5">
+          {/* Keyed by the active query so uncontrolled controls remount and
+              match the URL after client-side navigation. */}
+          <form
+            key={query}
+            action="/tasks"
+            aria-label="Task filters"
+            className="mb-4 grid gap-2 rounded-lg border bg-card p-3 sm:grid-cols-2 lg:grid-cols-3"
+          >
             <Input
               name="q"
+              aria-label="Search tasks"
               placeholder="Search tasks"
-              defaultValue={p.q ?? ""}
+              defaultValue={filters.q ?? ""}
             />
-            <Select name="status" defaultValue={p.status ?? ""}>
+            <Select
+              name="status"
+              aria-label="Status filter"
+              defaultValue={filters.status ?? ""}
+            >
               <option value="">All statuses</option>
               {taskStatuses.map((s) => (
                 <option key={s} value={s}>
@@ -80,7 +113,11 @@ export default async function TasksPage({
                 </option>
               ))}
             </Select>
-            <Select name="priority" defaultValue={p.priority ?? ""}>
+            <Select
+              name="priority"
+              aria-label="Priority filter"
+              defaultValue={filters.priority ?? ""}
+            >
               <option value="">All priorities</option>
               {priorities.map((x) => (
                 <option key={x} value={x}>
@@ -88,7 +125,11 @@ export default async function TasksPage({
                 </option>
               ))}
             </Select>
-            <Select name="tagId" defaultValue={p.tagId ?? ""}>
+            <Select
+              name="tagId"
+              aria-label="Tag filter"
+              defaultValue={filters.tagId ?? ""}
+            >
               <option value="">All tags</option>
               {tags.map((t) => (
                 <option key={t.id} value={t.id}>
@@ -96,12 +137,30 @@ export default async function TasksPage({
                 </option>
               ))}
             </Select>
-            <Button variant="secondary">Filter</Button>
+            <Select name="sort" aria-label="Sort" defaultValue={filters.sort}>
+              {taskSorts.map((s) => (
+                <option key={s} value={s}>
+                  Sort: {taskSortLabels[s]}
+                </option>
+              ))}
+            </Select>
+            <div className="flex gap-2">
+              <Button variant="secondary" className="flex-1">
+                Filter
+              </Button>
+              <Button asChild variant="outline" className="flex-1">
+                <Link href="/tasks?reset=1">Reset filters</Link>
+              </Button>
+            </div>
           </form>
           {!tasks.length ? (
             <EmptyState
               title="No tasks found"
-              message="Capture a task or clear the filters."
+              message={
+                filtered
+                  ? "No tasks match these filters. Reset filters to see everything."
+                  : "Capture a task to get started."
+              }
             />
           ) : (
             <div className="space-y-3">
@@ -119,7 +178,7 @@ export default async function TasksPage({
                       <div className="flex flex-wrap justify-between gap-3">
                         <div>
                           <Link
-                            href={`/tasks?edit=${t.id}`}
+                            href={tasksHref(filters, { edit: t.id })}
                             className="font-medium hover:underline"
                           >
                             {t.title}

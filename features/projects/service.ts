@@ -1,7 +1,19 @@
 import { z } from "zod";
+import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
-import { parseDateOnly, ValidationError } from "@/lib/domain/dates";
-import { priorities, projectStatuses, projectTypes } from "@/lib/domain/status";
+import {
+  dateOnly,
+  parseDateOnly,
+  todayDateOnly,
+  ValidationError
+} from "@/lib/domain/dates";
+import {
+  closedTaskStatuses,
+  isProjectClosed,
+  priorities,
+  projectStatuses,
+  projectTypes
+} from "@/lib/domain/status";
 import { httpUrl, id, parse, validationError } from "@/lib/domain/validation";
 const required = z.string().trim().min(1, "Required");
 const optional = z
@@ -128,3 +140,162 @@ export const projectDateDto = (project: {
   targetDate: project.targetDate?.toISOString().slice(0, 10) ?? null,
   completedAt: project.completedAt?.toISOString() ?? null
 });
+
+// ---------------------------------------------------------------------------
+// Read-only API (v1) projections. These deliberately omit `localPath` (a path
+// on the owner's machine) and `lessonsLearned` (private reflection text).
+
+export type ProjectApiFilters = {
+  status?: string;
+  type?: string;
+  priority?: string;
+  q?: string;
+};
+
+export type ProjectProgress = {
+  totalTasks: number;
+  openTasks: number;
+  doneTasks: number;
+  cancelledTasks: number;
+  overdueTasks: number;
+  /** done / (total - cancelled), as a whole percentage; null when no counted tasks. */
+  percentComplete: number | null;
+};
+
+function projectApiWhere(filters: ProjectApiFilters): Prisma.ProjectWhereInput {
+  return {
+    ...(filters.status ? { status: filters.status } : {}),
+    ...(filters.type ? { type: filters.type } : {}),
+    ...(filters.priority ? { priority: filters.priority } : {}),
+    ...(filters.q
+      ? {
+          OR: [
+            { title: { contains: filters.q, mode: "insensitive" } },
+            { description: { contains: filters.q, mode: "insensitive" } }
+          ]
+        }
+      : {})
+  };
+}
+
+/** Fetches `limit + 1` projects from `offset`, most recently updated first. */
+export function findProjectsPage(
+  filters: ProjectApiFilters,
+  offset: number,
+  limit: number
+) {
+  return prisma.project.findMany({
+    where: projectApiWhere(filters),
+    orderBy: [{ updatedAt: "desc" }, { id: "asc" }],
+    skip: offset,
+    take: limit + 1
+  });
+}
+
+export async function projectProgress(
+  projectIds: string[],
+  today: Date = todayDateOnly()
+) {
+  const progress = new Map<string, ProjectProgress>();
+  for (const projectId of projectIds)
+    progress.set(projectId, {
+      totalTasks: 0,
+      openTasks: 0,
+      doneTasks: 0,
+      cancelledTasks: 0,
+      overdueTasks: 0,
+      percentComplete: null
+    });
+  if (!projectIds.length) return progress;
+  const [byStatus, overdue] = await Promise.all([
+    prisma.task.groupBy({
+      by: ["projectId", "status"],
+      where: { projectId: { in: projectIds } },
+      _count: { _all: true }
+    }),
+    prisma.task.groupBy({
+      by: ["projectId"],
+      where: {
+        projectId: { in: projectIds },
+        status: { notIn: [...closedTaskStatuses] },
+        dueDate: { lt: today }
+      },
+      _count: { _all: true }
+    })
+  ]);
+  for (const row of byStatus) {
+    const entry = row.projectId && progress.get(row.projectId);
+    if (!entry) continue;
+    const count = row._count._all;
+    entry.totalTasks += count;
+    if (row.status === "done") entry.doneTasks += count;
+    else if (row.status === "cancelled") entry.cancelledTasks += count;
+    else entry.openTasks += count;
+  }
+  for (const row of overdue) {
+    const entry = row.projectId && progress.get(row.projectId);
+    if (entry) entry.overdueTasks = row._count._all;
+  }
+  for (const entry of progress.values()) {
+    const counted = entry.totalTasks - entry.cancelledTasks;
+    entry.percentComplete = counted
+      ? Math.round((entry.doneTasks / counted) * 100)
+      : null;
+  }
+  return progress;
+}
+
+type ProjectRow = {
+  id: string;
+  title: string;
+  status: string;
+  type: string;
+  priority: string;
+  startDate: Date | null;
+  targetDate: Date | null;
+  completedAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+  description: string | null;
+  objective: string | null;
+  currentProgress: string | null;
+  nextAction: string | null;
+  techStack: string | null;
+  repositoryUrl: string | null;
+  liveUrl: string | null;
+};
+
+export const projectSummaryDto = (
+  project: ProjectRow,
+  progress: ProjectProgress
+) => ({
+  id: project.id,
+  title: project.title,
+  status: project.status,
+  type: project.type,
+  priority: project.priority,
+  closed: isProjectClosed(project.status),
+  startDate: dateOnly(project.startDate),
+  targetDate: dateOnly(project.targetDate),
+  completedAt: project.completedAt?.toISOString() ?? null,
+  updatedAt: project.updatedAt.toISOString(),
+  progress
+});
+
+export const projectDetailDto = (
+  project: ProjectRow,
+  progress: ProjectProgress
+) => ({
+  ...projectSummaryDto(project, progress),
+  createdAt: project.createdAt.toISOString(),
+  description: project.description,
+  objective: project.objective,
+  currentProgress: project.currentProgress,
+  nextAction: project.nextAction,
+  techStack: project.techStack,
+  repositoryUrl: project.repositoryUrl,
+  liveUrl: project.liveUrl
+});
+
+export const projectRecord = (idValue: string) =>
+  prisma.project.findUnique({ where: { id: parse(id, idValue) } });

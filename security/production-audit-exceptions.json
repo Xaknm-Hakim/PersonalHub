@@ -1,0 +1,8 @@
+[
+  {
+    "id": "GHSA-mrhx-c7xc-m3w5",
+    "package": "zod",
+    "reason": "Fix exists only in zod 4 (breaking). Inputs are capped before validation: API JSON bodies at 64 KiB (lib/http.ts) and Server Actions at 64 KB (next.config.ts); /api/v1 requires a bearer token. Tracked as a separate zod 4 migration.",
+    "expires": "2027-01-31"
+  }
+]
