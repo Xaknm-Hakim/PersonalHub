@@ -1,8 +1,8 @@
 import Link from "next/link";
+import type * as React from "react";
 import { QuickCapture } from "@/components/quick-capture";
 import { Badge } from "@/components/ui/badge";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { EmptyState } from "@/components/empty-state";
+import { ListSection } from "@/components/list-section";
 import { PageHeader } from "@/components/page-header";
 import {
   dashboardData,
@@ -20,158 +20,182 @@ export default async function DashboardPage() {
         title="Dashboard"
         description="A calm, actionable view of what needs your attention."
       />
-      <section className="mb-6">
+      <section className="mb-8">
         <QuickCapture />
       </section>
-      <section className="grid gap-5 xl:grid-cols-2">
-        <PlanningCard
+      <div className="grid gap-8 xl:grid-cols-2">
+        <PlanningSection
+          id="dash-today"
           title="Today"
           empty="Nothing dated for today."
           items={dashboard.today}
         />
-        <PlanningCard
+        <PlanningSection
+          id="dash-overdue"
           title="Overdue"
           empty="Nothing overdue."
           items={dashboard.overdue}
           overdue
         />
-        <PlanningCard
+        <PlanningSection
+          id="dash-coming"
           title="Coming soon"
           empty="No open dates in the next seven days."
           items={dashboard.comingSoon}
         />
-        <SimpleCard
+        <ListSection
+          id="dash-completed"
           title="Recent completions"
+          hasItems={dashboard.recentCompleted.length > 0}
           empty="Completed items appear here only when they have a recorded completion timestamp."
         >
           {dashboard.recentCompleted.map((entry) => (
-            <Link
+            <RowLink
               key={`${entry.entity}-${entry.id}`}
               href={entry.href}
-              className="block rounded-md border p-3 hover:bg-muted"
-            >
-              <p className="font-medium">{entry.title}</p>
-              <p className="mt-1 text-sm text-muted-foreground">
-                {entry.entity} · completed {formatDate(entry.completedAt)}
-              </p>
-            </Link>
+              title={entry.title}
+              detail={`${entry.entity} · completed ${formatDate(entry.completedAt)}`}
+            />
           ))}
-        </SimpleCard>
-        <SimpleCard
+        </ListSection>
+        <ListSection
+          id="dash-next-step"
           title="Projects needing a next step"
+          hasItems={dashboard.projectsNeedingSteps.length > 0}
           empty="Every open project either has a next action or linked open task."
         >
           {dashboard.projectsNeedingSteps.map((project) => (
-            <ProjectLink
+            <ProjectRow
               key={project.id}
               project={project}
               detail="No next action or open linked task."
             />
           ))}
-        </SimpleCard>
-        <SimpleCard
+        </ListSection>
+        <ListSection
+          id="dash-stale"
           title="Stale or paused projects"
+          hasItems={dashboard.staleOrPausedProjects.length > 0}
           empty="No paused or stale open projects."
         >
-          <p className="-mt-2 text-xs text-muted-foreground">
-            Stale means no update for {STALE_PROJECT_AGE_DAYS} days; paused
-            projects are always shown.
-          </p>
           {dashboard.staleOrPausedProjects.map((project) => (
-            <ProjectLink
+            <ProjectRow
               key={project.id}
               project={project}
               detail={`Updated ${formatDate(project.updatedAt)}`}
             />
           ))}
-        </SimpleCard>
-        <SimpleCard title="Recent notes" empty="No notes yet.">
+        </ListSection>
+        <ListSection
+          id="dash-notes"
+          title="Recent notes"
+          hasItems={dashboard.recentNotes.length > 0}
+          empty="No notes yet."
+        >
           {dashboard.recentNotes.map((note) => (
-            <Link
+            <RowLink
               key={note.id}
               href={`/notes?edit=${note.id}`}
-              className="block rounded-md border p-3 hover:bg-muted"
-            >
-              <p className="font-medium">{note.title}</p>
-              <p className="mt-1 line-clamp-2 text-sm text-muted-foreground">
-                {note.body}
-              </p>
-            </Link>
+              title={note.title}
+              detail={note.body}
+              clamp
+            />
           ))}
-        </SimpleCard>
-      </section>
+        </ListSection>
+      </div>
+      <p className="mt-6 text-xs text-muted-foreground">
+        Stale means no update for {STALE_PROJECT_AGE_DAYS} days; paused projects
+        are always shown.
+      </p>
     </>
   );
 }
 
-function PlanningCard({
+function PlanningSection({
+  id,
   title,
   empty,
   items,
   overdue = false
 }: {
+  id: string;
   title: string;
   empty: string;
   items: Awaited<ReturnType<typeof dashboardData>>["today"];
   overdue?: boolean;
 }) {
   return (
-    <SimpleCard title={title} empty={empty}>
+    <ListSection
+      id={id}
+      title={title}
+      hasItems={items.length > 0}
+      empty={empty}
+    >
       {items.map((entry) => (
-        <Link
+        <RowLink
           key={`${entry.entity}-${entry.id}`}
           href={entry.href}
-          className={`block rounded-md border p-3 hover:bg-muted ${overdue ? "border-red-200 dark:border-red-900" : ""}`}
-        >
-          <div className="flex justify-between gap-3">
-            <div>
-              <p className="font-medium">{entry.title}</p>
-              <p className="mt-1 text-sm text-muted-foreground">
-                {entry.group} ·{" "}
-                {entry.event === "deadline"
-                  ? "Deadline"
-                  : entry.event === "target"
-                    ? "Target"
-                    : "Due"}{" "}
-                {formatDate(entry.date)}
-              </p>
-            </div>
-            <div className="flex h-fit flex-wrap justify-end gap-1">
+          title={entry.title}
+          detail={`${entry.group} · ${
+            entry.event === "deadline"
+              ? "Deadline"
+              : entry.event === "target"
+                ? "Target"
+                : "Due"
+          } ${formatDate(entry.date)}`}
+          tone={overdue ? "overdue" : undefined}
+          badges={
+            <>
               <Badge>{statusLabel(entry.status)}</Badge>
               <Badge className={priorityClass(entry.priority)}>
                 {entry.priority}
               </Badge>
-            </div>
-          </div>
-        </Link>
+            </>
+          }
+        />
       ))}
-    </SimpleCard>
+    </ListSection>
   );
 }
 
-function SimpleCard({
+function RowLink({
+  href,
   title,
-  empty,
-  children
+  detail,
+  badges,
+  tone,
+  clamp = false
 }: {
+  href: string;
   title: string;
-  empty: string;
-  children: React.ReactNode;
+  detail: string;
+  badges?: React.ReactNode;
+  tone?: "overdue";
+  clamp?: boolean;
 }) {
-  const items = Array.isArray(children) ? children : [children];
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>{title}</CardTitle>
-      </CardHeader>
-      <CardContent className="space-y-3">
-        {items.length ? children : <EmptyState title={title} message={empty} />}
-      </CardContent>
-    </Card>
+    <Link
+      href={href}
+      className={`flex items-start justify-between gap-3 px-4 py-3 hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${tone === "overdue" ? "border-l-2 border-l-destructive" : ""}`}
+    >
+      <div className="min-w-0">
+        <p className="font-medium">{title}</p>
+        <p
+          className={`mt-0.5 text-sm text-muted-foreground ${clamp ? "line-clamp-2" : ""}`}
+        >
+          {detail}
+        </p>
+      </div>
+      {badges ? (
+        <div className="flex shrink-0 flex-wrap justify-end gap-1">
+          {badges}
+        </div>
+      ) : null}
+    </Link>
   );
 }
 
-function ProjectLink({
+function ProjectRow({
   project,
   detail
 }: {
@@ -179,22 +203,18 @@ function ProjectLink({
   detail: string;
 }) {
   return (
-    <Link
+    <RowLink
       href={`/projects?edit=${project.id}`}
-      className="block rounded-md border p-3 hover:bg-muted"
-    >
-      <div className="flex justify-between gap-3">
-        <div>
-          <p className="font-medium">{project.title}</p>
-          <p className="mt-1 text-sm text-muted-foreground">{detail}</p>
-        </div>
-        <div className="flex h-fit gap-1">
+      title={project.title}
+      detail={detail}
+      badges={
+        <>
           <Badge>{statusLabel(project.status)}</Badge>
           <Badge className={priorityClass(project.priority)}>
             {project.priority}
           </Badge>
-        </div>
-      </div>
-    </Link>
+        </>
+      }
+    />
   );
 }
