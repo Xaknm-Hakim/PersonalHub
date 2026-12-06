@@ -18,7 +18,14 @@ import {
   type GoogleOAuthTokenExchangeReason
 } from "./callback-observability";
 import { GOOGLE_CALLBACK_PATH, GOOGLE_PROVIDER } from "./constants";
-import { syncGoogleCalendar, withGoogleSyncLease } from "./sync";
+import {
+  reconcileGoogleCalendar,
+  reconcilePendingGoogleCalendarChanges,
+  requestFullGoogleCalendarSync,
+  settleChangesWithoutProviderWork,
+  withGoogleSyncLease,
+  type GoogleCalendarGateway
+} from "./sync";
 
 function configuration() {
   const config = googleIntegrationEnv();
@@ -37,7 +44,11 @@ export async function googleIntegrationStatus() {
       externalCalendarId: true,
       connectedAt: true,
       lastSuccessfulSyncAt: true,
-      lastSyncErrorCode: true
+      lastSyncErrorCode: true,
+      autoSyncEnabled: true,
+      autoSyncFailureCount: true,
+      autoSyncRetryAt: true,
+      syncLeaseExpiresAt: true
     }
   });
 }
@@ -160,9 +171,14 @@ export async function completeGoogleConnection(
             status: "connected",
             encryptedRefreshToken,
             connectedAt,
-            lastSyncErrorCode: null
+            lastSyncErrorCode: null,
+            autoSyncFailureCount: 0,
+            autoSyncRetryAt: null
           }
         });
+    // A new or renewed connection starts with one full reconcile: the managed
+    // calendar may have changed while PersonalHub could not reach it.
+    await requestFullGoogleCalendarSync();
   } catch {
     throw new GoogleOAuthCallbackError("persistence");
   }
@@ -174,44 +190,86 @@ export async function completeGoogleConnection(
   return integration;
 }
 
-export async function runGoogleCalendarSync() {
+type GoogleCalendarSyncOptions = {
+  /** manual: full reconcile (Sync Now). automatic: only recorded changes. */
+  mode?: "manual" | "automatic";
+  refreshAccessToken?: typeof refreshGoogleAccessToken;
+  calendarGateway?: (accessToken: string) => GoogleCalendarGateway;
+};
+
+/**
+ * Runs one synchronization while holding the integration lease for the whole
+ * run, including credential decryption and refresh, so manual and automatic
+ * runs never overlap each other or a disconnect.
+ */
+export async function runGoogleCalendarSync(
+  options: GoogleCalendarSyncOptions = {}
+) {
   const config = configuration();
-  const integration = await prisma.integration.findUnique({
-    where: { provider: GOOGLE_PROVIDER }
+  const mode = options.mode ?? "manual";
+  const refreshAccessToken =
+    options.refreshAccessToken ?? refreshGoogleAccessToken;
+  const calendarGateway =
+    options.calendarGateway ??
+    ((accessToken: string) => new GoogleCalendarApi(accessToken));
+  const existing = await prisma.integration.findUnique({
+    where: { provider: GOOGLE_PROVIDER },
+    select: { id: true }
   });
-  if (
-    !integration ||
-    integration.status !== "connected" ||
-    !integration.encryptedRefreshToken
-  )
-    throw new GoogleIntegrationError("NOT_CONNECTED");
-  const refreshToken = decryptIntegrationCredential(
-    integration.encryptedRefreshToken,
-    config.encryptionKey,
-    { integrationId: integration.id, provider: GOOGLE_PROVIDER }
-  );
-  try {
-    const accessToken = await refreshGoogleAccessToken(
-      { clientId: config.clientId, clientSecret: config.clientSecret },
-      refreshToken
-    );
-    return await syncGoogleCalendar(new GoogleCalendarApi(accessToken));
-  } catch (error) {
+  if (!existing) throw new GoogleIntegrationError("NOT_CONNECTED");
+  return withGoogleSyncLease(existing.id, async (renewLease) => {
+    const integration = await prisma.integration.findUnique({
+      where: { id: existing.id }
+    });
     if (
-      error instanceof GoogleIntegrationError &&
-      error.code === "REAUTHORIZATION_REQUIRED"
-    ) {
-      await prisma.integration.update({
-        where: { id: integration.id },
-        data: {
-          status: "reauthorization_required",
-          encryptedRefreshToken: null,
-          lastSyncErrorCode: error.code
-        }
-      });
+      !integration ||
+      integration.status !== "connected" ||
+      !integration.encryptedRefreshToken
+    )
+      throw new GoogleIntegrationError("NOT_CONNECTED");
+    if (mode === "automatic" && !(await settleChangesWithoutProviderWork()))
+      return null;
+    const refreshToken = decryptIntegrationCredential(
+      integration.encryptedRefreshToken,
+      config.encryptionKey,
+      { integrationId: integration.id, provider: GOOGLE_PROVIDER }
+    );
+    try {
+      await renewLease();
+      const accessToken = await refreshAccessToken(
+        { clientId: config.clientId, clientSecret: config.clientSecret },
+        refreshToken
+      );
+      const google = calendarGateway(accessToken);
+      return mode === "automatic"
+        ? await reconcilePendingGoogleCalendarChanges(
+            integration.id,
+            google,
+            renewLease
+          )
+        : await reconcileGoogleCalendar(integration.id, google, renewLease);
+    } catch (error) {
+      if (
+        error instanceof GoogleIntegrationError &&
+        error.code === "REAUTHORIZATION_REQUIRED"
+      ) {
+        // Conditional: a reconnect may have saved a new token while this run
+        // was using the old one; that new token must not be wiped.
+        await prisma.integration.updateMany({
+          where: {
+            id: integration.id,
+            encryptedRefreshToken: integration.encryptedRefreshToken
+          },
+          data: {
+            status: "reauthorization_required",
+            encryptedRefreshToken: null,
+            lastSyncErrorCode: error.code
+          }
+        });
+      }
+      throw error;
     }
-    throw error;
-  }
+  });
 }
 
 export async function disconnectGoogle(revoke = revokeGoogleAuthorization) {

@@ -78,7 +78,7 @@ Calendar integration is milestone-only: `targetDate` appears as a project target
 
 - Single owner; no team, workspace, or public sharing features
 - Payments or SaaS billing
-- No inbound Google Calendar import, background Calendar synchronization, or conflict resolution
+- No inbound Google Calendar import or conflict resolution; automatic synchronization is one-way only (v3.3)
 - AI features
 - Email or Telegram notifications
 - GitHub API integration

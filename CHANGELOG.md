@@ -2,6 +2,24 @@
 
 All notable changes to PersonalHub are recorded here. Versions follow the product release number; `package.json` carries the same value.
 
+## [3.3.0] - Unreleased
+
+Automatic Google Calendar synchronization. Built on PR #12; not released until the owner approves the release.
+
+### Added
+
+- Automatic synchronization of Google Calendar after task and assignment changes. Changes are recorded in the same transaction as the source write (PostgreSQL triggers into `CalendarSyncChange`), and an in-process poller started from `instrumentation.ts` projects only the changed items under the existing integration lease. No new infrastructure, queue or OAuth scope.
+- Settings shows automatic-sync state, last success, safe error codes and a reconnect prompt when reauthorization is required.
+
+### Changed
+
+- Automatic synchronization is **off by default** for new and existing connections. Owners turn it on in Settings. Changes are still recorded while it is off.
+- Sync Now remains available as the manual full reconciliation.
+
+### Database
+
+- Migration `20261204090000_calendar_automatic_sync` is additive only: three defaulted or nullable `Integration` columns, the `CalendarSyncChange` table, triggers, and one seed row that requests a full reconcile on the first run. It makes no change that an earlier release cannot ignore.
+
 ## [3.2.1] - Unreleased
 
 Release candidate assembled from PRs #1–#10. Nothing here is released until the checklist in [docs/RELEASE-3.2.1.md](docs/RELEASE-3.2.1.md) is complete. No PR in this set adds a database migration.
