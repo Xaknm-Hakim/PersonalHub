@@ -6,11 +6,26 @@ import {
   timelineItems,
   type TimelineFilters
 } from "@/features/timeline/service";
-import { addMonths, todayDateOnly } from "@/lib/domain/dates";
+import { addMonths, dateOnly, todayDateOnly } from "@/lib/domain/dates";
+import type { PlanningItem } from "@/features/planning/service";
 import { formatDate, priorityClass, statusLabel } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 
 const monthKey = (date: Date) => date.toISOString().slice(0, 7);
+
+/** Oldest day first, then by title, so the list reads as a timeline. */
+function chronologicalDays(items: PlanningItem[]) {
+  const sorted = [...items].sort(
+    (a, b) => a.date.localeCompare(b.date) || a.title.localeCompare(b.title)
+  );
+  const days: { date: string; items: PlanningItem[] }[] = [];
+  for (const item of sorted) {
+    const last = days.at(-1);
+    if (last && last.date === item.date) last.items.push(item);
+    else days.push({ date: item.date, items: [item] });
+  }
+  return days;
+}
 function href(params: TimelineFilters, update: Partial<TimelineFilters>) {
   const q = new URLSearchParams();
   for (const [key, value] of Object.entries({ ...params, ...update }))
@@ -26,11 +41,12 @@ export default async function TimelinePage({
   const result = await timelineItems(params);
   const range = params.range ?? "this_month";
   const today = todayDateOnly();
+  const todayKey = dateOnly(today)!;
   return (
     <>
       <div className="mb-6 flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-semibold">Timeline</h1>
+          <h1 className="font-display text-2xl font-medium">Timeline</h1>
           <p className="mt-1 text-sm text-muted-foreground">
             {range === "all"
               ? "All dated planning items"
@@ -94,25 +110,38 @@ export default async function TimelinePage({
           </CardTitle>
         </CardHeader>
         <CardContent className="space-y-6">
-          {["Assignments", "Tasks", "Projects"].map((group) => (
-            <section key={group}>
-              <h2 className="mb-2 text-sm font-semibold">{group}</h2>
-              <div className="space-y-2">
-                {result.items
-                  .filter((item) => item.group === group)
-                  .map((item) => (
+          {result.items.length === 0 ? (
+            <p className="rounded border border-dashed p-3 text-sm text-muted-foreground">
+              No planning items in this view.
+            </p>
+          ) : null}
+          {chronologicalDays(result.items).map((day) => (
+            <section key={day.date} aria-labelledby={`day-${day.date}`}>
+              <h2
+                id={`day-${day.date}`}
+                className="mb-2 font-display text-base font-medium"
+              >
+                {formatDate(day.date)}
+                {day.date === todayKey ? (
+                  <span className="ml-2 text-sm font-normal text-muted-foreground">
+                    Today
+                  </span>
+                ) : null}
+              </h2>
+              <ol className="space-y-2">
+                {day.items.map((item) => (
+                  <li key={`${item.entity}-${item.id}-${item.event}`}>
                     <Link
-                      key={`${item.entity}-${item.id}`}
                       href={item.href}
                       className="flex flex-wrap items-center justify-between gap-3 rounded-md border p-3 hover:bg-muted"
                     >
-                      <div>
+                      <div className="min-w-0">
                         <p className="font-medium">{item.title}</p>
                         <p className="text-sm text-muted-foreground">
+                          {item.group.replace(/s$/, "")} · {item.event}
                           {item.startDate
-                            ? `${formatDate(item.startDate)} → `
+                            ? ` · starts ${formatDate(item.startDate)}`
                             : ""}
-                          {formatDate(item.date)} · {item.event}
                         </p>
                       </div>
                       <div className="flex gap-1">
@@ -122,13 +151,9 @@ export default async function TimelinePage({
                         </Badge>
                       </div>
                     </Link>
-                  ))}
-                {!result.items.some((item) => item.group === group) && (
-                  <p className="rounded border border-dashed p-3 text-sm text-muted-foreground">
-                    No {group.toLowerCase()} in this view.
-                  </p>
-                )}
-              </div>
+                  </li>
+                ))}
+              </ol>
             </section>
           ))}
         </CardContent>

@@ -41,8 +41,8 @@ export default async function NotesPage({
         title="Notes"
         description="Keep study notes, ideas, and references linked to work when useful."
       />
-      <div className="grid gap-6 xl:grid-cols-[420px_1fr]">
-        <Card>
+      <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_420px] xl:items-start">
+        <Card className="xl:order-last xl:sticky xl:top-6">
           <CardHeader>
             <CardTitle>{editing ? "Edit note" : "Create note"}</CardTitle>
           </CardHeader>
@@ -82,21 +82,23 @@ export default async function NotesPage({
               message="Create a note or try a different search."
             />
           ) : (
-            <div className="grid gap-3 lg:grid-cols-2">
+            <div className="grid gap-3">
               {notes.map((note) => (
                 <Card key={note.id}>
                   <CardContent className="p-4">
                     <Link
                       href={`/notes?edit=${note.id}`}
-                      className="font-medium hover:underline"
+                      className="font-display text-lg font-medium hover:underline"
                     >
                       {note.title}
                     </Link>
-                    <p className="mt-2 line-clamp-4 whitespace-pre-wrap text-sm text-muted-foreground">
+                    <p className="mt-2 line-clamp-4 max-w-prose whitespace-pre-wrap font-display text-base leading-relaxed text-muted-foreground">
                       {note.body}
                     </p>
-                    <div className="mt-3 flex flex-wrap gap-2">
-                      <Badge>Updated {formatDate(note.updatedAt)}</Badge>
+                    <div className="mt-3 flex flex-wrap items-center gap-2">
+                      <span className="text-xs text-muted-foreground">
+                        Updated {formatDate(note.updatedAt)}
+                      </span>
                       {note.linkedTask ? (
                         <Badge>Task: {note.linkedTask.title}</Badge>
                       ) : null}
