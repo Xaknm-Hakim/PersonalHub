@@ -1,9 +1,14 @@
 ---
 name: Deploy immutable image to production
 
-# Production promotion is manual only. No other workflow calls this one, and it
-# has no push, pull_request, or workflow_run trigger. Automatic main releases
-# stop after publication (release-production.yml).
+# Two entry points, both in production scope:
+#   - workflow_call: release-production.yml, after publication of a CI-verified
+#     main commit. Only current-main is accepted on this path.
+#   - workflow_dispatch: manual promotion (current-main) or manual rollback
+#     (rollback) for recovery. Manual dispatch is never superseded silently.
+# No push, pull_request or workflow_run trigger exists here. A superseded
+# automatic candidate is skipped without a production change, and an unknown
+# outcome is never retried by any path.
 # yamllint disable-line rule:truthy
 on:
   workflow_dispatch:
@@ -22,6 +27,20 @@ on:
         options:
           - current-main
           - rollback
+  workflow_call:
+    inputs:
+      image_sha:
+        description: Full lowercase Git SHA of the CI-verified and published main commit
+        required: true
+        type: string
+      promotion:
+        description: Automatic releases always pass current-main. Rollback is never called.
+        required: true
+        type: string
+    outputs:
+      release_status:
+        description: DEPLOYED or SUPERSEDED; empty if the deploy job failed or was refused
+        value: ${{ jobs.deploy.outputs.release_status }}
 
 permissions:
   contents: read
@@ -64,14 +83,22 @@ jobs:
         run: |
           set -euo pipefail
           test "$GITHUB_REF" = "refs/heads/main"
-          test "$GITHUB_EVENT_NAME" = workflow_dispatch
           [[ "$DEPLOY_SHA" =~ ^[0-9a-f]{40}$ ]]
+          # GITHUB_EVENT_NAME is the caller's event for a reusable workflow:
+          # workflow_run for the automatic release, workflow_dispatch for a
+          # manual run. The automatic path may only promote the current head.
+          case "$GITHUB_EVENT_NAME" in
+            workflow_dispatch) ;;
+            workflow_run) test "$PROMOTION" = current-main ;;
+            *) printf 'unexpected release trigger: %s\n' "$GITHUB_EVENT_NAME" >&2; exit 1 ;;
+          esac
           case "$PROMOTION" in
             current-main|rollback) ;;
             *) printf 'promotion must be current-main or rollback\n' >&2; exit 1 ;;
           esac
           {
             printf '### Production promotion request\n\n'
+            printf -- '- Trigger: `%s`\n' "$GITHUB_EVENT_NAME"
             printf -- '- Source SHA: `%s`\n' "$DEPLOY_SHA"
             printf -- '- Promotion: `%s`\n' "$PROMOTION"
             printf -- '- Requested by: `%s`\n' "$GITHUB_ACTOR"
@@ -94,7 +121,15 @@ jobs:
           main_head=$(git rev-parse HEAD)
           case "$PROMOTION" in
             current-main)
+              # An automatic release whose commit was overtaken by a newer main
+              # push is not an error: the pre-invocation re-read below marks it
+              # SUPERSEDED and stops before any production command. A manual
+              # dispatch must still name the current head.
               if [ "$DEPLOY_SHA" != "$main_head" ]; then
+                if [ "$GITHUB_EVENT_NAME" = workflow_run ]; then
+                  printf 'main advanced after CI; candidate will be checked for supersession\n'
+                  exit 0
+                fi
                 printf 'promotion=current-main requires the current main head; '
                 printf 'dispatch with promotion=rollback to select an older SHA\n'
                 exit 1
@@ -260,6 +295,25 @@ jobs:
             --jq '.object.sha')
           [[ "$current_main" =~ ^[0-9a-f]{40}$ ]]
           printf 'current-main-sha=%s\n' "$current_main"
+          if [ "$GITHUB_EVENT_NAME" = workflow_run ] && [ "$PROMOTION" != current-main ]; then
+            printf 'automatic releases may only promote current-main\n' >&2
+            exit 1
+          fi
+          if [ "$PROMOTION" = current-main ] && [ "$current_main" != "$DEPLOY_SHA" ] &&
+            [ "$GITHUB_EVENT_NAME" = workflow_run ]; then
+            # Automatic release superseded by a newer main commit: skip it.
+            # The newer commit goes through its own CI and publication. No
+            # production command is sent, and the wait and outcome steps are skipped.
+            printf 'superseded=true\n' >> "$GITHUB_OUTPUT"
+            printf 'release-status=SUPERSEDED\n'
+            {
+              printf '### Production release skipped (superseded)\n\n'
+              printf -- '- Source SHA: `%s`\n' "$DEPLOY_SHA"
+              printf -- '- Current main SHA: `%s`\n' "$current_main"
+              printf -- '- Result: **SUPERSEDED**, main advanced before deployment (production unchanged)\n'
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           if { [ "$PROMOTION" = current-main ] && [ "$current_main" != "$DEPLOY_SHA" ]; } ||
             { [ "$PROMOTION" = rollback ] && [ "$current_main" = "$DEPLOY_SHA" ]; }; then
             printf 'release-status=REFUSED\n'
@@ -391,7 +445,7 @@ jobs:
               if grep -Fxq 'operation-outcome=UNKNOWN' /tmp/personalhub-deploy.failure; then
                 printf '\nA host backup or migration outcome is UNKNOWN. Further deployments are '
                 printf 'refused until an operator runs `personalhub-deploy --reconcile` '
-                printf '(docs/PRODUCTION.md, "Unreconciled backup or migration").\n'
+                printf '(docs/PRODUCTION.md, "Backup and migration lifecycle").\n'
               fi
             } >> "$GITHUB_STEP_SUMMARY"
             exit 1

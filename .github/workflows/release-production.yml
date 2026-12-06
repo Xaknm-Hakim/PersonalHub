@@ -1,9 +1,18 @@
 ---
-name: Automatic image publication
+name: Automatic production release
 
-# Publication only. A successful main CI run publishes and verifies the exact
-# reviewed image SHA in ECR. Production promotion is a separate, explicit
-# workflow_dispatch of deploy-production.yml; this workflow never deploys.
+# Automatic main release chain. Each stage runs only when the previous one
+# succeeded, and all stages are bound to one CI-verified main commit:
+#
+#   successful CI (push to main)
+#     -> MCP adapter run for the same commit must have succeeded
+#     -> immutable ARM64 image published and verified (publish-image.yml)
+#     -> production deployment of that exact SHA, current-main only
+#        (deploy-production.yml, workflow_call)
+#
+# Rollback is never automatic. A commit superseded by a newer main push is
+# skipped, not deployed. Production operations share one non-cancelling
+# concurrency group, so an active deployment is never cancelled.
 
 # yamllint disable-line rule:truthy
 on:
@@ -17,7 +26,6 @@ on:
 
 permissions:
   contents: read
-  id-token: write
 
 concurrency:
   group: personalhub-production-release
@@ -25,10 +33,14 @@ concurrency:
 
 jobs:
   require-green-main-ci:
-    name: Require successful main CI
+    name: Require successful main CI and MCP adapter
     if: github.event.workflow_run.event == 'push'
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 35
+    permissions:
+      # Read-only: lets the gate read the MCP adapter run for this commit.
+      actions: read
+      contents: read
     outputs:
       source_sha: ${{ steps.gate.outputs.source_sha }}
 
@@ -50,11 +62,50 @@ jobs:
           [[ "$CI_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
           printf 'source_sha=%s\n' "$CI_HEAD_SHA" >> "$GITHUB_OUTPUT"
           {
-            printf '### Automatic image publication\n\n'
+            printf '### Automatic production release\n\n'
             printf -- '- Source SHA: `%s`\n' "$CI_HEAD_SHA"
             printf -- '- CI run: `%s`\n' "$CI_RUN_ID"
             printf -- '- CI result: PASS\n'
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Require the MCP adapter gate for the same revision
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          [[ "$CI_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
+          # The MCP adapter workflow runs on the same push. Wait for it, within
+          # a bound, and accept only a completed success for this exact SHA.
+          # A run cancelled by a newer push to main fails this gate, so that
+          # commit is not released; the newer commit's own release proceeds.
+          deadline=$((SECONDS + 1800))
+          while :; do
+            result=$(gh api \
+              "repos/$GITHUB_REPOSITORY/actions/workflows/mcp-adapter.yml/runs?event=push&branch=main&head_sha=$CI_HEAD_SHA&per_page=10" \
+              --jq '.workflow_runs | if length == 0 then "missing" else (.[0] | "\(.status) \(.conclusion // "none")") end')
+            case "$result" in
+              "completed success")
+                break
+                ;;
+              completed\ *)
+                printf 'MCP adapter gate is %s for %s\n' "$result" "$CI_HEAD_SHA" >&2
+                exit 1
+                ;;
+              *)
+                ;;
+            esac
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              printf 'MCP adapter gate did not complete for %s (last: %s)\n' "$CI_HEAD_SHA" "$result" >&2
+              exit 1
+            fi
+            sleep 30
+          done
+          {
+            printf -- '- MCP adapter gate: PASS\n'
+          } >> "$GITHUB_STEP_SUMMARY"
+          printf 'mcp-adapter-gate=PASS\n'
 
   publish:
     name: Publish and verify exact CI revision
@@ -66,12 +117,29 @@ jobs:
     with:
       image_sha: ${{ needs.require-green-main-ci.outputs.source_sha }}
 
+  deploy:
+    name: Deploy verified candidate to production
+    needs:
+      - require-green-main-ci
+      - publish
+    # Only a fully published candidate is promoted. Automatic promotion is
+    # always current-main; the called workflow refuses any other promotion here.
+    if: needs.publish.result == 'success'
+    uses: ./.github/workflows/deploy-production.yml
+    permissions:
+      contents: read
+      id-token: write
+    with:
+      image_sha: ${{ needs.require-green-main-ci.outputs.source_sha }}
+      promotion: current-main
+
   summarize:
     name: Summarize automatic release
     if: always() && github.event.workflow_run.event == 'push'
     needs:
       - require-green-main-ci
       - publish
+      - deploy
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -84,6 +152,8 @@ jobs:
           SOURCE_SHA: ${{ needs.require-green-main-ci.outputs.source_sha }}
           CI_RESULT: ${{ needs.require-green-main-ci.result }}
           PUBLICATION_RESULT: ${{ needs.publish.result }}
+          DEPLOY_RESULT: ${{ needs.deploy.result }}
+          RELEASE_STATUS: ${{ needs.deploy.outputs.release_status }}
           INDEX_DIGEST: ${{ needs.publish.outputs.index_digest }}
           ARM64_DIGEST: ${{ needs.publish.outputs.arm64_digest }}
           SCAN_CRITICAL: ${{ needs.publish.outputs.scan_critical }}
@@ -92,10 +162,28 @@ jobs:
           SCAN_LOW: ${{ needs.publish.outputs.scan_low }}
         run: |
           set -euo pipefail
+          case "$DEPLOY_RESULT" in
+            success)
+              if [ "$RELEASE_STATUS" = SUPERSEDED ]; then
+                production='SUPERSEDED: skipped because main advanced; the newer main commit has its own release'
+              else
+                production='DEPLOYED'
+              fi
+              ;;
+            failure)
+              production='FAILED or UNKNOWN outcome. Automatic retry is disabled. Reconcile before any new deployment (docs/PRODUCTION.md, "Unknown deployment outcome")'
+              ;;
+            skipped)
+              production='NOT RUN: publication did not succeed'
+              ;;
+            *)
+              production="UNKNOWN (deploy result: $DEPLOY_RESULT)"
+              ;;
+          esac
           {
-            printf '### Automatic publication chain\n\n'
+            printf '### Automatic production release summary\n\n'
             printf -- '- Source SHA: `%s`\n' "${SOURCE_SHA:-unavailable}"
-            printf -- '- CI gate: `%s`\n' "$CI_RESULT"
+            printf -- '- CI and MCP gate: `%s`\n' "$CI_RESULT"
             printf -- '- Publication: `%s`\n' "$PUBLICATION_RESULT"
             if [ -n "$INDEX_DIGEST" ]; then
               printf -- '- OCI index: `%s`\n' "$INDEX_DIGEST"
@@ -103,9 +191,6 @@ jobs:
               printf -- '- Scan: Critical %s, High %s, Medium %s, Low %s\n' \
                 "$SCAN_CRITICAL" "$SCAN_HIGH" "$SCAN_MEDIUM" "$SCAN_LOW"
             fi
-            printf -- '- Production: unchanged; promotion is manual\n'
-            if [ "$PUBLICATION_RESULT" = success ]; then
-              printf '\nTo promote, dispatch `deploy-production.yml` from `main` with '
-              printf '`image_sha=%s` and `promotion=current-main`.\n' "$SOURCE_SHA"
-            fi
+            printf -- '- Production: %s\n' "$production"
+            printf -- '- Rollback: manual only. Dispatch `deploy-production.yml` with `promotion=rollback` and an older main-history SHA.\n'
           } >> "$GITHUB_STEP_SUMMARY"
