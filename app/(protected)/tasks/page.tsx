@@ -124,7 +124,7 @@ export default async function TasksPage({
             <aside
               id="task-editor"
               aria-label="Edit task"
-              className="fixed inset-x-0 bottom-[calc(4rem+env(safe-area-inset-bottom))] z-30 max-h-[70vh] min-w-0 overflow-y-auto rounded-t-xl border-t bg-card shadow-lg xl:sticky xl:top-6 xl:bottom-auto xl:z-auto xl:max-h-none xl:overflow-visible xl:rounded-none xl:border-0 xl:shadow-none"
+              className="fixed inset-x-0 bottom-[calc(4rem+env(safe-area-inset-bottom))] z-30 max-h-[70vh] min-w-0 overflow-y-auto rounded-t-xl border-t bg-card shadow-lg xl:order-last xl:sticky xl:top-6 xl:bottom-auto xl:z-auto xl:max-h-none xl:overflow-visible xl:rounded-none xl:border-0 xl:shadow-none"
             >
               <EditTaskBehavior
                 panelId="task-editor"
