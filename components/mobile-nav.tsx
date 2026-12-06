@@ -3,8 +3,7 @@
 import * as React from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { LogOut, MoreHorizontal, Plus } from "lucide-react";
-import { logoutAction } from "@/app/login/actions";
+import { MoreHorizontal, Plus } from "lucide-react";
 import {
   captureHref,
   isActiveRoute,
@@ -173,15 +172,6 @@ export function MobileNav() {
               );
             })}
           </ul>
-          <form action={logoutAction} className="border-t p-3">
-            <button
-              type="submit"
-              className="flex min-h-12 w-full items-center gap-3 rounded-md px-3 py-2 text-sm font-medium text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              <LogOut className="h-5 w-5" aria-hidden="true" />
-              Sign out
-            </button>
-          </form>
         </div>
       </dialog>
     </>

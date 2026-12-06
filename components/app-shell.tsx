@@ -92,16 +92,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               )}
             </Button>
             <ThemeToggle />
-            <form
-              action={logoutAction}
-              className={cn(sidebarOpen ? "" : "hidden lg:block")}
-            >
+            <form action={logoutAction}>
               <Button
                 variant="ghost"
                 size="icon"
                 aria-label="Sign out"
                 title="Sign out"
-                className={cn(sidebarOpen ? "hidden lg:inline-flex" : "")}
               >
                 <LogOut className="h-4 w-4" aria-hidden="true" />
               </Button>
