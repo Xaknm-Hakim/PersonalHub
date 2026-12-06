@@ -48,6 +48,11 @@ export default async function TasksPage({
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const p = await searchParams;
+  // From the calendar: a valid YYYY-MM-DD prefills capture's due date.
+  const dueDefault =
+    typeof p.due === "string" && /^\d{4}-\d{2}-\d{2}$/.test(p.due)
+      ? p.due
+      : undefined;
   const edit = typeof p.edit === "string" && p.edit ? p.edit : undefined;
   const tags = await findTags();
   // Unknown status/priority/tag values are dropped so the controls always
@@ -96,7 +101,7 @@ export default async function TasksPage({
         />
         <MobilePanel id="capture" label="New task" focusId="quick-title">
           <div className="sm:mb-6">
-            <QuickCapture />
+            <QuickCapture defaultDueDate={dueDefault} />
           </div>
           <details className="mb-6 mt-3 rounded-xl border bg-card sm:hidden">
             <summary className="cursor-pointer rounded-xl px-4 py-3 text-sm font-medium hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
