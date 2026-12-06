@@ -4,6 +4,8 @@ All notable changes to PersonalHub are recorded here. Versions follow the produc
 
 ## [4.0.0] - 2026-12-06 (release candidate)
 
+Release candidate. It remains identified as a release candidate until production deployment succeeds.
+
 PersonalHub v4.0 is the Forest and Stone redesign of the application shell and all nine modules. It keeps every route, filter, validation rule, mutation and integration. Phases were delivered as stacked draft pull requests: A (design foundation, #15), B (application shell, #16), C (list-first Dashboard and Tasks, #17), D (command palette and optional shortcuts, #18), E (calendar week and month views, #19), F1 (Timeline and Notes, #20), F2 (Assignments, Projects, Tags and Settings, #21), and G (release preparation, this entry).
 
 ### Added
@@ -35,10 +37,19 @@ PersonalHub v4.0 is the Forest and Stone redesign of the application shell and a
 
 - A global capture sheet available from any page. Capture currently works from the Tasks page, the mobile bar, the calendar day links and the palette.
 - Undo-complete. It needs a safe reopen path and a comfortable undo duration, and it was not designed in this release.
+- Further Settings styling and nonessential visual refinements.
 
-## [3.3.0] - Unreleased
+### Known limitations
 
-Automatic Google Calendar synchronization. Built on PR #12; not released until the owner approves the release.
+- Touch targets: controls are 44px tall below the `sm` breakpoint, but a few small controls remain at 390px (Tasks 6, Calendar 4, Projects 2, Notes 2, Settings 2 per page).
+- Forced colours: the forced-colours reset is in place and was checked in Phase A and B, but it was not re-captured in the final walkthrough.
+- Safe-area insets cannot be simulated in Chromium and were not verified on a notched device.
+- Real IME composition is not exercised. The guard is covered by unit tests.
+- Google Calendar was not connected during the final walkthrough. Its controls are covered by the existing browser smoke.
+
+## [3.3.0] - 2026-12-06
+
+Automatic Google Calendar synchronization. Built on PR #12. Released on 6 December 2026 after its successful production deployment.
 
 ### Added
 
