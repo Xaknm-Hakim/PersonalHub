@@ -79,7 +79,7 @@ export default async function TasksPage({
         }
       >
         {editing ? (
-          <aside className="order-first min-w-0 xl:order-none xl:sticky xl:top-6">
+          <aside className="fixed inset-x-0 bottom-16 z-30 max-h-[70vh] overflow-y-auto rounded-t-xl border-t bg-card shadow-lg xl:sticky xl:top-6 xl:bottom-auto xl:z-auto xl:max-h-none xl:overflow-visible xl:rounded-none xl:border-0 xl:shadow-none min-w-0">
             <Card>
               <CardHeader>
                 <CardTitle>Edit task</CardTitle>
@@ -96,7 +96,7 @@ export default async function TasksPage({
             </Card>
           </aside>
         ) : null}
-        <section className="min-w-0">
+        <section className={`min-w-0 ${editing ? "pb-[70vh] xl:pb-0" : ""}`}>
           {!editing ? (
             <details className="mb-4 rounded-xl border bg-card">
               <summary className="cursor-pointer rounded-xl px-4 py-3 text-sm font-medium hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
