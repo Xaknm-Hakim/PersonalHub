@@ -553,6 +553,54 @@ describe("automatic Google Calendar synchronization", () => {
     });
   });
 
+  describe("lost responses and stale retry state", () => {
+    it("removes a managed event whose create response was lost, even after the task is deleted", async () => {
+      await connectAndSettle();
+      const task = await createTask({
+        title: "Lost response",
+        dueDate: "2026-12-10"
+      });
+      const upsert = google.upsertEvent.bind(google);
+      google.upsertEvent = async (...args: Parameters<typeof upsert>) => {
+        google.upsertEvent = upsert;
+        await upsert(...args);
+        throw new Error("response lost after Google stored the event");
+      };
+      expect(await automatic()).toBe("failed");
+      expect(google.events.size).toBe(1);
+
+      await deleteTask(task.id);
+      await prisma.integration.updateMany({ data: { autoSyncRetryAt: null } });
+      expect(await automatic()).toBe("synced");
+      expect(google.events.size).toBe(0);
+    });
+
+    it("does not let a stale failed run overwrite a newer success's retry state", async () => {
+      await connectAndSettle();
+      await createTask({ title: "Stale failure", dueDate: "2026-12-10" });
+      const outcome = await runAutomaticGoogleSync({
+        refreshAccessToken: (async () => {
+          // A newer run succeeds while this run still holds its pre-lease snapshot.
+          await prisma.integration.updateMany({
+            where: { provider: "google" },
+            data: {
+              lastSuccessfulSyncAt: new Date(Date.now() + 1000),
+              autoSyncFailureCount: 0,
+              autoSyncRetryAt: null
+            }
+          });
+          throw new Error("temporary refresh failure");
+        }) as never,
+        calendarGateway: () => google
+      });
+      expect(outcome).toBe("failed");
+      expect(await integrationRow()).toMatchObject({
+        autoSyncFailureCount: 0,
+        autoSyncRetryAt: null
+      });
+    });
+  });
+
   describe("watermark settlement", () => {
     it("keeps a change that commits with a lower revision during a run", async () => {
       await connectAndSettle();

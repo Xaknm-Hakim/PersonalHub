@@ -70,7 +70,8 @@ export async function runAutomaticGoogleSync(
       encryptedRefreshToken: true,
       autoSyncEnabled: true,
       autoSyncFailureCount: true,
-      autoSyncRetryAt: true
+      autoSyncRetryAt: true,
+      lastSuccessfulSyncAt: true
     }
   });
   if (
@@ -102,8 +103,15 @@ export async function runAutomaticGoogleSync(
     const retryAt = new Date(
       now().getTime() + automaticSyncRetryDelayMs(failures)
     );
+    // Compare-and-set against the state this run read before taking the lease:
+    // if a newer run has succeeded or changed the failure state since, this
+    // stale failure must not overwrite it.
     await prisma.integration.updateMany({
-      where: { id: integration.id },
+      where: {
+        id: integration.id,
+        autoSyncFailureCount: integration.autoSyncFailureCount,
+        lastSuccessfulSyncAt: integration.lastSuccessfulSyncAt
+      },
       data: { autoSyncFailureCount: failures, autoSyncRetryAt: retryAt }
     });
     logEvent("warn", "google_calendar_auto_sync_deferred", {

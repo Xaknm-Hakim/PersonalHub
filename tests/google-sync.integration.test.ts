@@ -202,10 +202,13 @@ describe("manual Google Calendar projection", () => {
     await expect(syncGoogleCalendar(google)).rejects.toMatchObject({
       code: "PARTIAL_FAILURE"
     });
-    expect(await prisma.externalResource.count()).toBe(0);
+    // The managed event id is recorded before the create call, so a lost
+    // response can later be cleaned up. The failed create left no event.
+    expect(google.events).toHaveLength(0);
+    expect(await prisma.externalResource.count()).toBe(1);
 
     await expect(syncGoogleCalendar(google)).resolves.toMatchObject({
-      created: 1,
+      updated: 1,
       failed: 0
     });
     expect(google.events).toHaveLength(1);

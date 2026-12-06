@@ -173,11 +173,10 @@ async function projectItem(
     mapping?.externalResourceId ?? eventId(item.type, item.id);
   try {
     await run.renewLease();
-    const externalResourceId = await run.google.upsertEvent(
-      run.calendarId,
-      deterministicEventId,
-      projection(item)
-    );
+    // Record the managed event id before the provider call. If Google stores
+    // the event but its response is lost, the mapping still lets a later run
+    // delete that event, even after the local item has been deleted or closed.
+    // The id is deterministic, so upsertEvent always returns this same id.
     await prisma.externalResource.upsert({
       where: {
         provider_localEntityType_localEntityId: {
@@ -191,10 +190,15 @@ async function projectItem(
         provider: GOOGLE_PROVIDER,
         localEntityType: item.type,
         localEntityId: item.id,
-        externalResourceId
+        externalResourceId: deterministicEventId
       },
-      update: { externalResourceId }
+      update: { externalResourceId: deterministicEventId }
     });
+    await run.google.upsertEvent(
+      run.calendarId,
+      deterministicEventId,
+      projection(item)
+    );
     if (mapping) run.result.updated += 1;
     else run.result.created += 1;
     return true;
