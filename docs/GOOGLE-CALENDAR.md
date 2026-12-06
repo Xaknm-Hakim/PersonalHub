@@ -233,7 +233,7 @@ Under normal conditions a change reaches Google within about 15–30 seconds. Ea
 
 ### Settings
 
-Settings shows whether automatic sync is on, a pending/synchronizing/retrying/up-to-date status, the last successful sync, a safe description of the last error code, and a reconnect prompt when reauthorization is required. Automatic sync is on by default for existing and new connections and can be turned off; changes are still recorded while it is off, and **Sync Now** remains available as the manual fallback.
+Settings shows whether automatic sync is on, a pending/synchronizing/retrying/up-to-date status, the last successful sync, a safe description of the last error code, and a reconnect prompt when reauthorization is required. Automatic sync is off by default for new and existing connections, including integrations connected before v3.3.0. It is turned on explicitly in Settings and can be turned off again; changes are still recorded while it is off, and **Sync Now** remains available as the manual fallback.
 
 ### Operational overhead
 

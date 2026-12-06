@@ -151,7 +151,7 @@ model Integration {
   lastSyncErrorCode       String?
   syncLeaseId             String?
   syncLeaseExpiresAt      DateTime?
-  autoSyncEnabled         Boolean @default(true)
+  autoSyncEnabled         Boolean @default(false)
   autoSyncFailureCount    Int @default(0)
   autoSyncRetryAt         DateTime?
   createdAt               DateTime @default(now())

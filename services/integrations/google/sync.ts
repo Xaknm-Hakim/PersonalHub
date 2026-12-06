@@ -199,6 +199,7 @@ async function projectItem(
     else run.result.created += 1;
     return true;
   } catch (error) {
+    rethrowLeaseLoss(error);
     run.result.failed += 1;
     run.firstErrorCode ??= safeCode(error);
     return false;
@@ -213,10 +214,17 @@ async function removeProjection(run: ProjectionRun, mapping: Mapping) {
     run.result.deleted += 1;
     return true;
   } catch (error) {
+    rethrowLeaseLoss(error);
     run.result.failed += 1;
     run.firstErrorCode ??= safeCode(error);
     return false;
   }
+}
+
+/** A run that lost its lease must stop at once, not count the loss as an item failure. */
+function rethrowLeaseLoss(error: unknown) {
+  if (error instanceof GoogleSyncError && error.code === "SYNC_LEASE_LOST")
+    throw error;
 }
 
 async function finishRun(
@@ -224,6 +232,9 @@ async function finishRun(
   operation: SyncOperation,
   startedAt: number
 ) {
+  // Final check before any status write: a run that lost its lease while
+  // stalled must not overwrite the status of the run that now holds it.
+  await run.renewLease();
   const { result, firstErrorCode } = run;
   if (result.failed) {
     await prisma.integration.update({
@@ -286,10 +297,12 @@ export async function reconcileGoogleCalendar(
 ): Promise<GoogleSyncResult> {
   const startedAt = Date.now();
   const integration = await connectedIntegration(integrationId);
-  // Read before any source item: a change committed after this point keeps a
-  // higher revision and therefore stays pending for the next run.
-  const pendingThrough = await prisma.calendarSyncChange.aggregate({
-    _max: { revision: true }
+  // Snapshot the pending rows before any source item is read. Revisions are
+  // allocated inside writers' transactions, so a lower revision can commit
+  // after a higher one; settling by range could delete a change that was never
+  // projected. Each row is settled by its exact revision below instead.
+  const pendingAtStart = await prisma.calendarSyncChange.findMany({
+    select: { entityType: true, entityId: true, revision: true }
   });
   const { calendarId } = await ensureManagedCalendar(
     integration,
@@ -327,10 +340,10 @@ export async function reconcileGoogleCalendar(
     if (!eligibleKeys.has(key)) await removeProjection(run, mapping);
   }
 
-  if (!run.result.failed && pendingThrough._max.revision !== null)
-    await prisma.calendarSyncChange.deleteMany({
-      where: { revision: { lte: pendingThrough._max.revision } }
-    });
+  if (!run.result.failed) {
+    await renewLease();
+    for (const change of pendingAtStart) await settleChange(change);
+  }
   return finishRun(run, operation, startedAt);
 }
 

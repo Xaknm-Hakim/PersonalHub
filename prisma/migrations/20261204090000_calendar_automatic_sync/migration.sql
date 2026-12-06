@@ -3,7 +3,7 @@
 -- that table. No existing column, row, or constraint is changed or removed.
 
 -- AlterTable
-ALTER TABLE "Integration" ADD COLUMN     "autoSyncEnabled" BOOLEAN NOT NULL DEFAULT true,
+ALTER TABLE "Integration" ADD COLUMN     "autoSyncEnabled" BOOLEAN NOT NULL DEFAULT false,
 ADD COLUMN     "autoSyncFailureCount" INTEGER NOT NULL DEFAULT 0,
 ADD COLUMN     "autoSyncRetryAt" TIMESTAMP(3);
 

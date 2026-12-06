@@ -53,13 +53,21 @@ const manual = () =>
     calendarGateway: () => google
   });
 
-async function connect() {
+/** Connected with the production defaults: automatic sync is off. */
+async function connectWithDefaults() {
   await completeGoogleConnection("code", "verifier", {
     exchange: async () => ({ refreshToken: "refresh-token" })
   });
   return prisma.integration.findUniqueOrThrow({
     where: { provider: "google" }
   });
+}
+
+/** Connected with automatic synchronization turned on, as a user would. */
+async function connect() {
+  await connectWithDefaults();
+  await setGoogleAutomaticSync(true);
+  return integrationRow();
 }
 
 /** Connected with an initial full sync already done, so only new changes are pending. */
@@ -545,9 +553,47 @@ describe("automatic Google Calendar synchronization", () => {
     });
   });
 
+  describe("watermark settlement", () => {
+    it("keeps a change that commits with a lower revision during a run", async () => {
+      await connectAndSettle();
+      await createTask({ title: "Projected", dueDate: "2026-12-10" });
+      const late = await createTask({
+        title: "Late commit",
+        dueDate: "2026-12-11"
+      });
+      // Simulate a writer whose transaction took a lower revision before the
+      // run's snapshot but committed after it.
+      await prisma.calendarSyncChange.deleteMany({
+        where: { entityType: "task", entityId: late.id }
+      });
+      const upsert = google.upsertEvent.bind(google);
+      google.upsertEvent = async (...args: Parameters<typeof upsert>) => {
+        google.upsertEvent = upsert;
+        await prisma.calendarSyncChange.create({
+          data: {
+            entityType: "task",
+            entityId: late.id,
+            revision: BigInt(1),
+            changedAt: new Date()
+          }
+        });
+        return upsert(...args);
+      };
+      await manual();
+      expect(
+        await prisma.calendarSyncChange.findMany({
+          where: { entityType: "task", entityId: late.id }
+        })
+      ).toMatchObject([{ revision: BigInt(1) }]);
+    });
+  });
+
   describe("automatic synchronization toggle", () => {
-    it("is on by default, can be turned off, and keeps changes for later", async () => {
-      expect((await connectAndSettle()).autoSyncEnabled).toBe(true);
+    it("is off by default, can be turned on and off, and keeps changes for later", async () => {
+      expect((await connectWithDefaults()).autoSyncEnabled).toBe(false);
+      await manual();
+      expect(await prisma.calendarSyncChange.count()).toBe(0);
+      await setGoogleAutomaticSync(true);
       await setGoogleAutomaticSync(false);
       const task = await createTask({ title: "Later", dueDate: "2026-12-10" });
       refresh.mockClear();

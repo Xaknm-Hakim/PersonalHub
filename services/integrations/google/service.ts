@@ -253,8 +253,13 @@ export async function runGoogleCalendarSync(
         error instanceof GoogleIntegrationError &&
         error.code === "REAUTHORIZATION_REQUIRED"
       ) {
-        await prisma.integration.update({
-          where: { id: integration.id },
+        // Conditional: a reconnect may have saved a new token while this run
+        // was using the old one; that new token must not be wiped.
+        await prisma.integration.updateMany({
+          where: {
+            id: integration.id,
+            encryptedRefreshToken: integration.encryptedRefreshToken
+          },
           data: {
             status: "reauthorization_required",
             encryptedRefreshToken: null,
