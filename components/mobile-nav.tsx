@@ -52,6 +52,16 @@ export function MobileNav() {
   const tasks = navItemFor(mobileBarHrefs.tasks);
   const calendar = navItemFor(mobileBarHrefs.calendar);
 
+  // Close the sheet when the layout reaches the desktop breakpoint, so no modal stays open over a hidden dialog.
+  React.useEffect(() => {
+    const desktop = window.matchMedia("(min-width: 1024px)");
+    const closeOnDesktop = () => {
+      if (desktop.matches) dialogRef.current?.close();
+    };
+    desktop.addEventListener("change", closeOnDesktop);
+    return () => desktop.removeEventListener("change", closeOnDesktop);
+  }, []);
+
   const openMore = () => dialogRef.current?.showModal();
   const closeMore = () => dialogRef.current?.close();
 
@@ -65,7 +75,7 @@ export function MobileNav() {
           <li className="flex">
             <BarLink
               href={today.href}
-              label={today.label}
+              label="Today"
               icon={today.icon}
               active={isActiveRoute(pathname, today.href)}
             />
@@ -83,9 +93,9 @@ export function MobileNav() {
               href={captureHref}
               onClick={(event) => {
                 // Already on Tasks: focus the field directly, since the mount-time hash check will not run again.
+                // Keep the URL as it is, so filters and ?edit= state survive.
                 if (pathname !== "/tasks") return;
                 event.preventDefault();
-                history.replaceState(null, "", captureHref);
                 document.getElementById("quick-title")?.focus();
               }}
               aria-label="Capture a task"

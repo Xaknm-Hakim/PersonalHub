@@ -44,7 +44,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       >
         Skip to content
       </a>
-      <aside className="border-b bg-card lg:min-h-screen lg:border-b-0 lg:border-r">
+      <aside className="border-b bg-card lg:sticky lg:top-0 lg:h-screen lg:self-start lg:overflow-y-auto lg:border-b-0 lg:border-r">
         <div
           className={cn(
             "flex h-16 items-center gap-2 px-3",
