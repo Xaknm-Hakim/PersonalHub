@@ -87,19 +87,28 @@ export function rangeLabel(view: CalendarView, anchor: Date): string {
 export type AgendaEntry = { date: string | null };
 
 /**
- * Groups entries by day for the mobile agenda. Only days in the range are
- * returned, in order, and days with no entries are left out.
+ * Days the mobile agenda lists: every day of a week, or every day of the
+ * anchor's month (leading and trailing days from the grid are left out).
+ */
+export function agendaDays(view: CalendarView, anchor: Date): Date[] {
+  const days = viewDays(view, anchor);
+  if (view === "week") return days;
+  const month = anchor.getUTCMonth();
+  return days.filter((day) => day.getUTCMonth() === month);
+}
+
+/**
+ * Groups entries by day for the mobile agenda. Every given day is kept, even
+ * when empty, so each day can still offer task capture.
  */
 export function agendaGroups<T extends AgendaEntry>(
   days: Date[],
   entries: T[]
 ): { day: Date; key: string; items: T[] }[] {
-  return days
-    .map((day) => {
-      const key = dateOnly(day)!;
-      return { day, key, items: entries.filter((entry) => entry.date === key) };
-    })
-    .filter((group) => group.items.length > 0);
+  return days.map((day) => {
+    const key = dateOnly(day)!;
+    return { day, key, items: entries.filter((entry) => entry.date === key) };
+  });
 }
 
 export function isSameDay(a: Date, b: Date): boolean {

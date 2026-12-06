@@ -123,7 +123,8 @@ describe("Asia/Kuala_Lumpur today", () => {
       { date: "2026-12-31", id: "b" },
       { date: "2027-01-09", id: "outside" }
     ]);
-    expect(groups.map((g) => g.key)).toEqual(["2026-12-31", "2027-01-01"]);
-    expect(groups[1].items.map((item) => item.id)).toEqual(["a"]);
+    const withItems = groups.filter((g) => g.items.length > 0);
+    expect(withItems.map((g) => g.key)).toEqual(["2026-12-31", "2027-01-01"]);
+    expect(withItems[1].items.map((item) => item.id)).toEqual(["a"]);
   });
 });

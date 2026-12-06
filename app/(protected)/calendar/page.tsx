@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Select } from "@/components/ui/select";
 import { calendarItems } from "@/features/calendar/service";
 import {
+  agendaDays,
   agendaGroups,
   isSameDay,
   monthStartOf,
@@ -56,12 +57,16 @@ export default async function CalendarPage({
   const params = await searchParams;
   const view = parseView(params.view);
   const today = todayDateOnly();
+  // Without a date or legacy month, week view opens on the current week and
+  // month view on the current month.
   const anchor =
-    parseDay(params.date) ?? parseMonth(params.month) ?? monthStartOf(today);
+    parseDay(params.date) ??
+    parseMonth(params.month) ??
+    (view === "week" ? today : monthStartOf(today));
   const filters: Filters = { type: params.type, status: params.status };
   const days = viewDays(view, anchor);
   const events = await calendarItems(days[0], days.at(-1)!, filters);
-  const groups = agendaGroups(days, events);
+  const groups = agendaGroups(agendaDays(view, anchor), events);
   const label = rangeLabel(view, anchor);
   const filterFields = (
     <>
@@ -137,11 +142,6 @@ export default async function CalendarPage({
 
       {/* Mobile agenda: one section per day that has items, in date order. */}
       <section aria-label={`Agenda, ${label}`} className="space-y-4 sm:hidden">
-        {groups.length === 0 ? (
-          <p className="rounded-lg border bg-card p-4 text-sm text-muted-foreground">
-            Nothing scheduled in this range.
-          </p>
-        ) : null}
         {groups.map((group) => (
           <div key={group.key} className="rounded-lg border bg-card p-3">
             <div className="mb-2 flex items-center justify-between gap-2">
@@ -155,6 +155,11 @@ export default async function CalendarPage({
                 <Link href={taskCaptureHref(group.day)}>Add task</Link>
               </Button>
             </div>
+            {group.items.length === 0 ? (
+              <p className="text-sm text-muted-foreground">
+                Nothing scheduled.
+              </p>
+            ) : null}
             <ul className="space-y-1">
               {group.items.map((entry) => (
                 <li key={`${entry.entity}-${entry.id}`}>

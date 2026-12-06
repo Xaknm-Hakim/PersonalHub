@@ -34,6 +34,8 @@ import {
 } from "@/components/mobile-sections";
 import { findProjects } from "@/features/projects/service";
 import { findTags } from "@/features/tags/service";
+import { parseDay } from "@/lib/calendar-view";
+import { dateOnly } from "@/lib/domain/dates";
 import { priorities, taskStatuses } from "@/lib/constants";
 import { isClosed } from "@/lib/domain/status";
 import {
@@ -48,11 +50,9 @@ export default async function TasksPage({
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const p = await searchParams;
-  // From the calendar: a valid YYYY-MM-DD prefills capture's due date.
-  const dueDefault =
-    typeof p.due === "string" && /^\d{4}-\d{2}-\d{2}$/.test(p.due)
-      ? p.due
-      : undefined;
+  // From the calendar: a real calendar date prefills capture's due date.
+  const dueDay = parseDay(p.due);
+  const dueDefault = dueDay ? dateOnly(dueDay)! : undefined;
   const edit = typeof p.edit === "string" && p.edit ? p.edit : undefined;
   const tags = await findTags();
   // Unknown status/priority/tag values are dropped so the controls always
@@ -88,6 +88,7 @@ export default async function TasksPage({
           hideOnMobile
         />
         <TaskFilterPersistence
+          due={dueDefault}
           query={query}
           explicit={hasExplicitTaskFilters(p)}
           reset={p.reset !== undefined}
