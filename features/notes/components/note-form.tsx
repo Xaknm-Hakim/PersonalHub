@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
+import { savedList, savedValue } from "@/lib/form-values";
 type Item = { id: string; title: string };
 type Assignment = { id: string; courseCode: string; title: string };
 type Tag = { id: string; name: string };
@@ -36,6 +37,9 @@ export function NoteForm({
     {} as NoteFormState
   );
 
+  const saved = (name: string, fallback = "") =>
+    savedValue(s.values, name, fallback);
+
   const e = (n: string) =>
     s.fields?.[n] && (
       <p className="mt-1 text-xs text-destructive">{s.fields[n]}</p>
@@ -49,7 +53,7 @@ export function NoteForm({
           className="mt-1"
           name="title"
           required
-          defaultValue={note?.title}
+          defaultValue={saved("title", note?.title ?? "")}
         />
         {e("title")}
       </label>
@@ -59,7 +63,7 @@ export function NoteForm({
           className="mt-1"
           name="body"
           required
-          defaultValue={note?.body ?? ""}
+          defaultValue={saved("body", note?.body ?? "")}
         />
         {e("body")}
       </label>
@@ -68,7 +72,10 @@ export function NoteForm({
           Links and tags
         </summary>
         <div className="mt-3 space-y-3">
-          <Select name="linkedTaskId" defaultValue={note?.linkedTaskId ?? ""}>
+          <Select
+            name="linkedTaskId"
+            defaultValue={saved("linkedTaskId", note?.linkedTaskId ?? "")}
+          >
             <option value="">No linked task</option>
             {tasks.map((x) => (
               <option key={x.id} value={x.id}>
@@ -78,7 +85,10 @@ export function NoteForm({
           </Select>
           <Select
             name="linkedAssignmentId"
-            defaultValue={note?.linkedAssignmentId ?? ""}
+            defaultValue={saved(
+              "linkedAssignmentId",
+              note?.linkedAssignmentId ?? ""
+            )}
           >
             <option value="">No linked assignment</option>
             {assignments.map((x) => (
@@ -87,7 +97,10 @@ export function NoteForm({
               </option>
             ))}
           </Select>
-          <Select name="projectId" defaultValue={note?.projectId ?? ""}>
+          <Select
+            name="projectId"
+            defaultValue={saved("projectId", note?.projectId ?? "")}
+          >
             <option value="">No linked project</option>
             {projects.map((x) => (
               <option key={x.id} value={x.id}>
@@ -105,7 +118,10 @@ export function NoteForm({
                     type="checkbox"
                     name="tagIds"
                     value={t.id}
-                    defaultChecked={note?.tags.some((x: Tag) => x.id === t.id)}
+                    defaultChecked={
+                      savedList(s.values, "tagIds")?.includes(t.id) ??
+                      note?.tags.some((x: Tag) => x.id === t.id)
+                    }
                   />
                   {t.name}
                 </label>
