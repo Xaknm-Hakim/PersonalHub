@@ -10,8 +10,16 @@ if (process.env.PERSONALHUB_SEED_CONFIRM !== "disposable-visual-dataset")
     "Refusing to replace planning rows: set PERSONALHUB_SEED_CONFIRM=disposable-visual-dataset on a disposable database."
   );
 
-// Fixed base date so the dataset is identical on every run.
-const BASE = Date.UTC(2026, 11, 7); // Mon 7 Dec 2026
+// Every date is an offset from one base day. By default the base is today in
+// UTC (the app runs with PERSONALHUB_TIME_ZONE=UTC), so overdue and upcoming
+// semantics are the same on any day. Set PERSONALHUB_SEED_BASE_DATE=YYYY-MM-DD
+// to pin it; the browser suite reads the same variable.
+const baseDate =
+  process.env.PERSONALHUB_SEED_BASE_DATE ??
+  new Date().toISOString().slice(0, 10);
+if (!/^\d{4}-\d{2}-\d{2}$/.test(baseDate))
+  throw new Error("PERSONALHUB_SEED_BASE_DATE must be YYYY-MM-DD.");
+const BASE = Date.parse(`${baseDate}T00:00:00Z`);
 const day = (offset: number) => new Date(BASE + offset * 86_400_000);
 const at = (offset: number, hour = 12) =>
   new Date(BASE + offset * 86_400_000 + hour * 3_600_000);
@@ -28,6 +36,7 @@ const tagNames = [
 const projects = [
   {
     key: "lab",
+    id: "sample-project-1",
     title: "Sample: home lab rebuild",
     status: "active",
     type: "software",
@@ -73,6 +82,18 @@ const projects = [
     objective: "Summarise 25 sources on planning tools.",
     currentProgress: "14 of 25 sources summarised.",
     nextAction: "Read the methods section of the 2019 survey."
+  },
+  {
+    key: "talk",
+    title: "Sample: conference talk",
+    status: "active",
+    type: "other",
+    priority: "medium",
+    startDate: day(-10),
+    targetDate: day(1),
+    objective: "Present the planning-tools findings.",
+    currentProgress: "Slides outlined.",
+    nextAction: "Rehearse the opening."
   },
   {
     key: "blog",
@@ -151,14 +172,15 @@ const assignments = [
   ],
   ["BIO120", "Cell Biology", "Quiz 6", "quiz", "not_started", "low", 27, null],
   [
-    "PHY150",
-    "Physics Lab",
+    "SMP101",
+    "Sample Course",
     "Sample: lab 4 write-up",
     "lab",
     "not_started",
     "medium",
-    10,
-    null
+    1,
+    null,
+    "sample-assign-due-1"
   ],
   [
     "ENG102",
@@ -240,36 +262,55 @@ const fixtureTasks: [
   number | null,
   number | null,
   string | null,
-  string[]
+  string[],
+  string?
 ][] = [
-  ["Sample: draft essay", "todo", "high", null, 2, null, ["school"]],
+  ["Sample: draft essay", "todo", "high", 1, 7, null, ["school"]],
   [
     "Sample: renew passport (deadline only)",
     "todo",
     "medium",
     null,
-    5,
+    11,
     null,
     ["errands"]
   ],
-  ["Sample: reply to supervisor", "todo", "medium", null, null, null, ["work"]],
+  // Due today: not overdue, so it stays plannable, but a later day is refused.
+  ["Sample: reply to supervisor", "todo", "medium", null, 0, null, ["work"]],
+  [
+    "Sample: plan study group",
+    "todo",
+    "medium",
+    2,
+    6,
+    "thesis",
+    ["school"],
+    "sample-task-planned-2"
+  ],
   [
     "Sample: read chapter 5 (start date only)",
     "todo",
     "medium",
-    1,
+    2,
     null,
     null,
     ["school"]
   ],
   ["Sample: draft reading list", "todo", "low", null, null, null, []],
-  ["Sample: submit expense form", "todo", "medium", null, 1, null, ["work"]],
+  ["Sample: submit expense form", "todo", "medium", 1, 1, null, ["work"]],
   ["Sample: new year planning session", "todo", "medium", null, 25, null, []],
   ["write lab report outline", "todo", "high", 0, 4, null, ["school"]],
   ["submit lab worksheet", "todo", "high", null, 0, null, ["school"]]
 ];
 
-const notes = [
+const notes: {
+  id?: string;
+  title: string;
+  body: string;
+  task: string | null;
+  project: string | null;
+  tags: string[];
+}[] = [
   {
     title: "Methods section outline",
     body: "Three sections: sampling, coding frame, validity checks. Keep to 800 words.",
@@ -292,6 +333,14 @@ const notes = [
     tags: ["work"]
   },
   {
+    title: "Study group agenda",
+    body: "Agree the reading split and a shared question list.",
+    task: "Sample: plan study group",
+    project: "thesis",
+    tags: ["school"]
+  },
+  {
+    id: "sample-note-1",
     title: "Sample: lab notes",
     body: "Record the sensor calibration steps before the write-up.",
     task: null,
@@ -333,10 +382,22 @@ async function main() {
     status,
     priority,
     deadline,
-    start
-  ] of assignments) {
+    start,
+    id
+  ] of assignments as readonly (readonly [
+    string,
+    string,
+    string,
+    string,
+    string,
+    string,
+    number,
+    number | null,
+    string?
+  ])[]) {
     await prisma.assignment.create({
       data: {
+        ...(id ? { id } : {}),
         courseCode,
         courseName,
         title,
@@ -375,10 +436,12 @@ async function main() {
     start,
     due,
     projectKey,
-    tags
+    tags,
+    id
   ] of fixtureTasks) {
     const row = await prisma.task.create({
       data: {
+        ...(id ? { id } : {}),
         title,
         status,
         priority,
@@ -393,6 +456,7 @@ async function main() {
   for (const note of notes) {
     await prisma.note.create({
       data: {
+        ...(note.id ? { id: note.id } : {}),
         title: note.title,
         body: note.body,
         linkedTaskId: note.task ? taskIds.get(note.task) : null,
