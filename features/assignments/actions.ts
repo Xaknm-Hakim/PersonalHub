@@ -1,6 +1,6 @@
 "use server";
 
-import { revalidatePath } from "next/cache";
+import { revalidateWorkspace } from "@/lib/revalidation";
 import { ValidationError } from "@/lib/domain/dates";
 import { mutationSuccess, type MutationResult } from "@/lib/mutations";
 import { requireOwnerAction } from "@/lib/auth/web-session";
@@ -43,7 +43,7 @@ export async function createAssignmentAction(
   await requireOwnerAction();
   try {
     await createAssignment(values(form));
-    revalidatePath("/assignments");
+    revalidateWorkspace();
     return mutationSuccess("Assignment created.");
   } catch (error) {
     return fail(error);
@@ -57,7 +57,7 @@ export async function updateAssignmentAction(
   try {
     if (!(await updateAssignment(value(form, "id"), values(form))))
       return { message: "This assignment no longer exists." };
-    revalidatePath("/assignments");
+    revalidateWorkspace();
     return mutationSuccess("Assignment saved.");
   } catch (error) {
     return fail(error);
@@ -70,7 +70,7 @@ export async function deleteAssignmentAction(
   try {
     if (!(await deleteAssignment(value(form, "id"))))
       return { ok: false, message: "This assignment no longer exists." };
-    revalidatePath("/assignments");
+    revalidateWorkspace();
     return mutationSuccess();
   } catch {
     return {
