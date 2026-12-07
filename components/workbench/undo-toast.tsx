@@ -4,6 +4,7 @@ import {
   createContext,
   useCallback,
   useContext,
+  useRef,
   useState,
   useTransition,
   type ReactNode
@@ -12,35 +13,59 @@ import { undoTaskAction } from "@/app/tasks/actions";
 import { Button } from "@/components/ui/button";
 import type { UndoRecord } from "@/lib/undo";
 
-type PendingUndo = { title: string; record: UndoRecord; error?: string };
+type PendingUndo = {
+  /** Identifies one completion. Responses for an older id never touch a newer one. */
+  id: number;
+  title: string;
+  record: UndoRecord;
+  error?: string;
+};
 
 type UndoContextValue = {
-  report: (pending: { title: string; record: UndoRecord }) => void;
+  /** Call when a completion starts. Returns a ticket that orders the completions. */
+  begin: () => number;
+  /** Shows the undo for a ticket unless a newer completion has already been shown. */
+  report: (ticket: number, next: { title: string; record: UndoRecord }) => void;
 };
 
 const UndoContext = createContext<UndoContextValue | null>(null);
 
 /**
- * Holds the most recent completion so the toast can offer one undo. The state
- * lives in the browser only: it is cleared by undo, dismiss, a newer completion
- * or leaving the page. Server-side undo history is deferred.
+ * Holds the most recent completion so one undo can be offered. It is mounted
+ * once in the Workbench shell, so it survives client navigation between Today,
+ * Inbox, Tasks and other Workbench modules during the browser session. It is
+ * cleared by undo, dismiss, a newer completion or a full page reload. Server
+ * side undo history is deferred.
  */
 export function WorkbenchUndoProvider({ children }: { children: ReactNode }) {
   const [pending, setPending] = useState<PendingUndo | null>(null);
+  const started = useRef(0);
+  const shown = useRef(0);
+  const begin = useCallback(() => {
+    started.current += 1;
+    return started.current;
+  }, []);
+  // Responses can arrive out of order, so a late older completion never replaces a newer one.
   const report = useCallback(
-    (next: { title: string; record: UndoRecord }) => setPending(next),
+    (ticket: number, next: { title: string; record: UndoRecord }) => {
+      if (ticket < shown.current) return;
+      shown.current = ticket;
+      setPending({ ...next, id: ticket });
+    },
     []
   );
+  const dismiss = useCallback((id: number) => {
+    setPending((current) => (current?.id === id ? null : current));
+  }, []);
+  const fail = useCallback((id: number, error: string) => {
+    setPending((current) =>
+      current?.id === id ? { ...current, error } : current
+    );
+  }, []);
   return (
-    <UndoContext.Provider value={{ report }}>
+    <UndoContext.Provider value={{ begin, report }}>
       {children}
-      <UndoToast
-        pending={pending}
-        onDismiss={() => setPending(null)}
-        onError={(error) =>
-          setPending((current) => (current ? { ...current, error } : current))
-        }
-      />
+      <UndoToast pending={pending} onDismiss={dismiss} onError={fail} />
     </UndoContext.Provider>
   );
 }
@@ -57,16 +82,17 @@ function UndoToast({
   onError
 }: {
   pending: PendingUndo | null;
-  onDismiss: () => void;
-  onError: (message: string) => void;
+  onDismiss: (id: number) => void;
+  onError: (id: number, message: string) => void;
 }) {
   const [isPending, startTransition] = useTransition();
   if (!pending) return null;
+  const { id, record } = pending;
   const undo = () =>
     startTransition(async () => {
-      const result = await undoTaskAction(pending.record);
-      if (result.ok) onDismiss();
-      else onError(result.message);
+      const result = await undoTaskAction(record);
+      if (result.ok) onDismiss(id);
+      else onError(id, result.message);
     });
   return (
     <div
@@ -74,7 +100,7 @@ function UndoToast({
       aria-live="polite"
       className="fixed inset-x-3 bottom-20 z-40 mx-auto flex max-w-md items-center gap-3 rounded-xl border bg-card px-4 py-3 text-sm shadow-lg md:bottom-6"
     >
-      <p className="min-w-0 flex-1 truncate">
+      <p className="min-w-0 flex-1 break-words">
         {pending.error ? (
           <span className="text-destructive">{pending.error}</span>
         ) : (
@@ -85,12 +111,19 @@ function UndoToast({
         type="button"
         size="sm"
         variant="outline"
+        className="min-h-11 md:min-h-9"
         onClick={undo}
         disabled={isPending}
       >
         Undo
       </Button>
-      <Button type="button" size="sm" variant="ghost" onClick={onDismiss}>
+      <Button
+        type="button"
+        size="sm"
+        variant="ghost"
+        className="min-h-11 md:min-h-9"
+        onClick={() => onDismiss(id)}
+      >
         Dismiss
       </Button>
     </div>

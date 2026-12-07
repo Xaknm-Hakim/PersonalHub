@@ -327,6 +327,76 @@ if (baseURL) {
   }
 }
 
+if (baseURL) {
+  await check(
+    "undo: survives navigation from Inbox to Today and back",
+    async () => {
+      const { context, page, errors } = await signIn(baseURL, desktop);
+      const title = `Undo nav ${Date.now()}`;
+      await page.goto(`${baseURL}/inbox`);
+      await page.fill('input[name="title"]', title);
+      await page.keyboard.press("Enter");
+      await page
+        .getByRole("link", { name: `Open ${title}` })
+        .waitFor({ timeout: 15000 });
+      await page.getByRole("button", { name: `Complete ${title}` }).click();
+      const toast = page
+        .locator('[role="status"]')
+        .filter({ hasText: "Completed" });
+      await toast.waitFor({ timeout: 15000 });
+      const rail = page.locator('aside[aria-label="Workbench"]');
+      await rail.getByRole("link", { name: "Today" }).click();
+      await page.waitForURL((url) => url.pathname === "/");
+      await toast.waitFor({ timeout: 15000 });
+      await rail.getByRole("link", { name: "Inbox" }).click();
+      await page.waitForURL((url) => url.pathname === "/inbox");
+      await toast.getByRole("button", { name: "Undo" }).click();
+      await page
+        .getByRole("link", { name: `Open ${title}` })
+        .waitFor({ timeout: 15000 });
+      assert.deepEqual(errors, []);
+      await context.close();
+    }
+  );
+
+  await check("undo: a newer completion replaces the older toast", async () => {
+    const { context, page, errors } = await signIn(baseURL, desktop);
+    const first = `Undo first ${Date.now()}`;
+    const second = `Undo second ${Date.now()}`;
+    await page.goto(`${baseURL}/inbox`);
+    for (const title of [first, second]) {
+      await page.fill('input[name="title"]', title);
+      await page.keyboard.press("Enter");
+      await page
+        .getByRole("link", { name: `Open ${title}` })
+        .waitFor({ timeout: 15000 });
+    }
+    await page.getByRole("button", { name: `Complete ${first}` }).click();
+    await page.getByRole("button", { name: `Complete ${second}` }).click();
+    const toast = page
+      .locator('[role="status"]')
+      .filter({ hasText: "Completed" });
+    await page.waitForFunction(
+      (text) =>
+        [...document.querySelectorAll('[role="status"]')].some(
+          (node) =>
+            node.textContent?.includes("Completed") &&
+            node.textContent.includes(text)
+        ),
+      second,
+      { timeout: 15000 }
+    );
+    assert.equal(await toast.count(), 1);
+    assert.equal((await toast.innerText()).includes(first), false);
+    await toast.getByRole("button", { name: "Undo" }).click();
+    await page
+      .getByRole("link", { name: `Open ${second}` })
+      .waitFor({ timeout: 15000 });
+    assert.deepEqual(errors, []);
+    await context.close();
+  });
+}
+
 if (offURL) {
   await check(
     "flag off: v4.0 shell renders without the Workbench rail",
