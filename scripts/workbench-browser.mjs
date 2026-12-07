@@ -23,7 +23,12 @@ const playwrightModule = modulePath
 const { chromium } = playwrightModule.default ?? playwrightModule;
 
 const results = [];
+// PERSONALHUB_BROWSER_ONLY=<regex> runs only the checks whose name matches.
+const only = process.env.PERSONALHUB_BROWSER_ONLY
+  ? new RegExp(process.env.PERSONALHUB_BROWSER_ONLY)
+  : null;
 async function check(name, fn) {
+  if (only && !only.test(name)) return;
   try {
     await fn();
     results.push({ name, ok: true });
@@ -31,7 +36,11 @@ async function check(name, fn) {
     results.push({
       name,
       ok: false,
-      message: String(error.message).split("\n")[0]
+      message: String(error.message).split("\n")[0],
+      at:
+        String(error.stack)
+          .split("\n")
+          .find((l) => l.includes("workbench-browser")) ?? ""
     });
   }
 }
@@ -68,7 +77,9 @@ const motionBaseIsZero = async (page) =>
   ) === 0;
 
 const openMore = async (page) => {
-  const button = page.locator('button[aria-haspopup="dialog"]:visible').first();
+  const button = page
+    .locator('button[aria-haspopup="dialog"]:visible', { hasText: "More" })
+    .first();
   await button.evaluate((el) => el.setAttribute("data-focus-check", "more"));
   await button.click();
   await page.waitForFunction(
@@ -1518,6 +1529,926 @@ if (offURL) {
       await page.getByRole("heading", { name: "Calendar" }).waitFor();
       assert.equal(await page.getByRole("list", { name: "Legend" }).count(), 0);
       assert.equal(await page.locator("[data-inspector-open]").count(), 0);
+      await context.close();
+    }
+  );
+}
+
+// Phase F: the universal command layer and global capture overlay.
+const runId = Date.now().toString(36);
+const unique = (label) => `PhaseF ${label} ${runId}`;
+const captureDialog = (page) => page.locator("[data-capture-overlay]");
+const paletteDialog = (page) => page.locator("[data-command-palette]");
+const headerCapture = (page) =>
+  page.locator("header").getByRole("button", { name: "Capture" });
+const headerCommands = (page) =>
+  page.locator("header").getByRole("button", { name: "Commands" });
+const openCapture = async (page) => {
+  // Clicking before hydration would do nothing.
+  await page.waitForLoadState("networkidle");
+  await headerCapture(page).click();
+  await captureDialog(page).waitFor({ state: "visible" });
+};
+const submitCapture = async (page) => {
+  await captureDialog(page).getByRole("button", { name: "Add task" }).click();
+  await page.waitForFunction(
+    () => document.querySelector("[data-capture-overlay]")?.open === false,
+    null,
+    { timeout: 15000 }
+  );
+};
+const captureTitle = (page) => page.locator("#capture-title-input");
+const countTask = async (page, origin, title) => {
+  await page.goto(`${origin}/tasks?q=${encodeURIComponent(title)}`);
+  await page.locator("main").waitFor();
+  return page.getByRole("link", { name: title, exact: true }).count();
+};
+
+if (baseURL) {
+  await check(
+    "capture: Today has no capture form and keeps Capture reachable",
+    async () => {
+      const { context, page, errors } = await signIn(baseURL, desktop);
+      await page.goto(`${baseURL}/`);
+      await page.getByRole("heading", { name: "Today", exact: true }).waitFor();
+      assert.equal(
+        await page.locator('form[aria-label="Quick task capture"]').count(),
+        0
+      );
+      assert.equal(await page.locator("#quick-title").count(), 0);
+      assert.equal(await headerCapture(page).count(), 1);
+      assert.deepEqual(errors, []);
+      await context.close();
+    }
+  );
+
+  await check(
+    "capture: Tasks has no capture form, Inbox keeps its quick field",
+    async () => {
+      const { context, page } = await signIn(baseURL, desktop);
+      await page.goto(`${baseURL}/tasks`);
+      await page.getByRole("heading", { name: "Tasks", exact: true }).waitFor();
+      assert.equal(
+        await page.locator('form[aria-label="Quick task capture"]').count(),
+        0
+      );
+      await page.goto(`${baseURL}/inbox`);
+      assert.equal(
+        await page.locator('form[aria-label="Add to Inbox"]').count(),
+        1
+      );
+      await context.close();
+    }
+  );
+
+  await check(
+    "capture: from Today, undated, title focused, lands in Inbox and stays on Today",
+    async () => {
+      const { context, page } = await signIn(baseURL, desktop);
+      await page.goto(`${baseURL}/`);
+      await openCapture(page);
+      assert.equal(
+        await page.evaluate(() => document.activeElement?.id),
+        "capture-title-input"
+      );
+      const title = unique("today");
+      await captureTitle(page).fill(title);
+      await submitCapture(page);
+      assert.equal(new URL(page.url()).pathname, "/");
+      await page.goto(`${baseURL}/inbox`);
+      await page.getByText(title, { exact: true }).waitFor();
+      await context.close();
+    }
+  );
+
+  await check(
+    "capture: from Tasks keeps filters and scroll position, and the list updates",
+    async () => {
+      const { context, page } = await signIn(baseURL, desktop);
+      await page.goto(`${baseURL}/tasks?sort=due`);
+      await page.getByRole("heading", { name: "Tasks", exact: true }).waitFor();
+      await page.evaluate(() => window.scrollTo(0, 500));
+      const before = await page.evaluate(() => window.scrollY);
+      assert.ok(before > 100, "page should be scrollable");
+      await openCapture(page);
+      const title = unique("tasks");
+      await captureTitle(page).fill(title);
+      await submitCapture(page);
+      assert.equal(new URL(page.url()).search, "?sort=due");
+      const after = await page.evaluate(() => window.scrollY);
+      assert.ok(Math.abs(after - before) < 40, `scroll ${before} -> ${after}`);
+      await page
+        .getByRole("link", { name: title, exact: true })
+        .first()
+        .waitFor({ timeout: 10000 });
+      await context.close();
+    }
+  );
+
+  await check(
+    "capture: from Planning prefills the planning day as a clearable suggestion",
+    async () => {
+      const { context, page } = await signIn(baseURL, desktop);
+      await page.goto(`${baseURL}/planning?date=2026-12-09`);
+      await page.locator("main h1").first().waitFor();
+      await openCapture(page);
+      assert.equal(
+        await page.locator("#capture-start").inputValue(),
+        "2026-12-09"
+      );
+      assert.match(
+        await page.locator("#capture-start-note").innerText(),
+        /Suggested from the planning day/
+      );
+      assert.equal(await page.locator("#capture-due").inputValue(), "");
+      const title = unique("planning");
+      await captureTitle(page).fill(title);
+      await page.locator("#capture-start").fill("");
+      await submitCapture(page);
+      assert.equal(new URL(page.url()).search, "?date=2026-12-09");
+      await page.goto(`${baseURL}/inbox`);
+      await page.getByText(title, { exact: true }).waitFor();
+      await context.close();
+    }
+  );
+
+  await check(
+    "capture: from Planning, keeping the suggestion plans the task for that day",
+    async () => {
+      const { context, page } = await signIn(baseURL, desktop);
+      await page.goto(`${baseURL}/planning?date=2026-12-09`);
+      await openCapture(page);
+      const title = unique("plan-kept");
+      await captureTitle(page).fill(title);
+      await submitCapture(page);
+      await page.getByText(title).first().waitFor({ timeout: 10000 });
+      await page.goto(`${baseURL}/inbox`);
+      assert.equal(await page.getByText(title, { exact: true }).count(), 0);
+      await context.close();
+    }
+  );
+
+  await check(
+    "capture: from Calendar leaves the calendar where it was",
+    async () => {
+      const { context, page } = await signIn(baseURL, desktop);
+      await page.goto(`${baseURL}/calendar?view=week&date=2026-12-08`);
+      await page.getByRole("heading", { name: "Calendar" }).first().waitFor();
+      await openCapture(page);
+      await captureTitle(page).fill(unique("calendar"));
+      assert.equal(await page.locator("#capture-start").inputValue(), "");
+      await submitCapture(page);
+      assert.equal(new URL(page.url()).search, "?view=week&date=2026-12-08");
+      await context.close();
+    }
+  );
+
+  await check("capture: from Projects suggests the open project", async () => {
+    const { context, page } = await signIn(baseURL, desktop);
+    await page.goto(`${baseURL}/projects?edit=sample-project-1`);
+    await page.locator("[data-inspector-open]").waitFor();
+    await openCapture(page);
+    await page.waitForFunction(
+      () =>
+        document.querySelector("#capture-project")?.value === "sample-project-1"
+    );
+    assert.match(
+      await page.locator("#capture-project-note").innerText(),
+      /Suggested from the project/
+    );
+    const title = unique("project");
+    await captureTitle(page).fill(title);
+    await submitCapture(page);
+    assert.equal(new URL(page.url()).search, "?edit=sample-project-1");
+    await context.close();
+  });
+
+  await check(
+    "capture: planned date, deadline and priority are saved and skip the Inbox",
+    async () => {
+      const { context, page } = await signIn(baseURL, desktop);
+      await page.goto(`${baseURL}/`);
+      await openCapture(page);
+      const title = unique("dated");
+      await captureTitle(page).fill(title);
+      await page.locator("#capture-start").fill("2026-12-20");
+      await page.locator("#capture-due").fill("2026-12-22");
+      await page.locator("#capture-priority").selectOption("high");
+      await submitCapture(page);
+      assert.equal(await countTask(page, baseURL, title), 1);
+      await page.goto(`${baseURL}/inbox`);
+      assert.equal(await page.getByText(title, { exact: true }).count(), 0);
+      await context.close();
+    }
+  );
+
+  await check(
+    "capture: a deadline before the planned date is refused and values are kept",
+    async () => {
+      const { context, page } = await signIn(baseURL, desktop);
+      await page.goto(`${baseURL}/`);
+      await openCapture(page);
+      const title = unique("order");
+      await captureTitle(page).fill(title);
+      await page.locator("#capture-start").fill("2026-12-22");
+      await page.locator("#capture-due").fill("2026-12-20");
+      await captureDialog(page)
+        .getByRole("button", { name: "Add task" })
+        .click();
+      await page
+        .getByText("Deadline cannot be before the planned date.")
+        .first()
+        .waitFor();
+      assert.equal(await captureDialog(page).evaluate((d) => d.open), true);
+      assert.equal(await captureTitle(page).inputValue(), title);
+      assert.equal(
+        await page.locator("#capture-start").inputValue(),
+        "2026-12-22"
+      );
+      await page.keyboard.press("Escape");
+      assert.equal(await countTask(page, baseURL, title), 0);
+      await context.close();
+    }
+  );
+
+  await check("capture: an empty title is refused", async () => {
+    const { context, page } = await signIn(baseURL, desktop);
+    await page.goto(`${baseURL}/`);
+    await openCapture(page);
+    await captureDialog(page).getByRole("button", { name: "Add task" }).click();
+    await page.locator("#capture-title-error").waitFor();
+    assert.equal(await captureDialog(page).evaluate((d) => d.open), true);
+    await context.close();
+  });
+
+  await check(
+    "capture: a failed submission keeps every entered value, and a retry succeeds",
+    async () => {
+      const { context, page } = await signIn(baseURL, desktop);
+      await page.goto(`${baseURL}/`);
+      await openCapture(page);
+      const title = unique("retry");
+      await captureTitle(page).fill(title);
+      await page.locator("#capture-due").fill("2026-12-24");
+      await page.locator("#capture-priority").selectOption("urgent");
+      await page.route("**/*", (route) =>
+        route.request().method() === "POST" &&
+        route.request().headers()["next-action"]
+          ? route.abort()
+          : route.continue()
+      );
+      await captureDialog(page)
+        .getByRole("button", { name: "Add task" })
+        .click();
+      await captureDialog(page).getByRole("alert").waitFor();
+      assert.equal(await captureDialog(page).evaluate((d) => d.open), true);
+      assert.equal(await captureTitle(page).inputValue(), title);
+      assert.equal(
+        await page.locator("#capture-due").inputValue(),
+        "2026-12-24"
+      );
+      assert.equal(
+        await page.locator("#capture-priority").inputValue(),
+        "urgent"
+      );
+      assert.equal(
+        await captureDialog(page)
+          .getByRole("button", { name: "Add task" })
+          .isDisabled(),
+        false
+      );
+      await page.unroute("**/*");
+      await submitCapture(page);
+      assert.equal(await countTask(page, baseURL, title), 1);
+      await context.close();
+    }
+  );
+
+  await check(
+    "capture: repeated submits while pending create exactly one task",
+    async () => {
+      const { context, page } = await signIn(baseURL, desktop);
+      await page.goto(`${baseURL}/`);
+      await openCapture(page);
+      const title = unique("duplicate");
+      await captureTitle(page).fill(title);
+      let posts = 0;
+      await page.route("**/*", async (route) => {
+        if (
+          route.request().method() === "POST" &&
+          route.request().headers()["next-action"]
+        ) {
+          posts += 1;
+          await new Promise((resolve) => setTimeout(resolve, 900));
+        }
+        await route.continue();
+      });
+      const submit = captureDialog(page).locator('button[type="submit"]');
+      await captureTitle(page).focus();
+      await submit.click();
+      await page.keyboard.press("Enter");
+      await page.keyboard.press("Enter");
+      await submit
+        .click({ force: true, noWaitAfter: true, timeout: 500 })
+        .catch(() => {});
+      assert.equal(await submit.isDisabled(), true);
+      assert.equal(await submit.innerText(), "Adding…");
+      await page.waitForFunction(
+        () => document.querySelector("[data-capture-overlay]")?.open === false,
+        null,
+        { timeout: 15000 }
+      );
+      await page.unroute("**/*");
+      assert.equal(await countTask(page, baseURL, title), 1);
+      assert.equal(posts, 1, `server action posts: ${posts}`);
+      await context.close();
+    }
+  );
+
+  await check(
+    "capture: the draft survives an accidental close and clears after success",
+    async () => {
+      const { context, page } = await signIn(baseURL, desktop);
+      await page.goto(`${baseURL}/`);
+      await openCapture(page);
+      const title = unique("draft");
+      await captureTitle(page).fill(title);
+      await page.keyboard.press("Escape");
+      await openCapture(page);
+      assert.equal(await captureTitle(page).inputValue(), title);
+      await submitCapture(page);
+      await openCapture(page);
+      assert.equal(await captureTitle(page).inputValue(), "");
+      await page.keyboard.press("Escape");
+      await context.close();
+    }
+  );
+
+  await check(
+    "capture: focus is trapped, the page behind is inert, and focus returns to Capture",
+    async () => {
+      const { context, page } = await signIn(baseURL, desktop);
+      await page.goto(`${baseURL}/`);
+      await openCapture(page);
+      for (let i = 0; i < 14; i += 1) {
+        await page.keyboard.press("Tab");
+        assert.equal(
+          await page.evaluate(() =>
+            Boolean(document.activeElement?.closest("[data-capture-overlay]"))
+          ),
+          true,
+          `focus left the overlay on Tab ${i + 1}`
+        );
+      }
+      assert.equal(
+        await page.evaluate(() =>
+          document.querySelector("[data-capture-overlay]").matches(":modal")
+        ),
+        true
+      );
+      await page.keyboard.press("Escape");
+      assert.equal(
+        await page.evaluate(() => document.activeElement?.textContent?.trim()),
+        "Capture"
+      );
+      await context.close();
+    }
+  );
+
+  await check(
+    "palette: Escape closes only the palette and focus returns to Commands",
+    async () => {
+      const { context, page } = await signIn(baseURL, desktop);
+      await page.goto(`${baseURL}/inbox`);
+      await headerCommands(page).click();
+      await paletteDialog(page).waitFor({ state: "visible" });
+      await page.keyboard.press("Escape");
+      assert.equal(await paletteDialog(page).evaluate((d) => d.open), false);
+      assert.equal(await captureDialog(page).evaluate((d) => d.open), false);
+      assert.equal(
+        await page.evaluate(() => document.activeElement?.textContent?.trim()),
+        "Commands"
+      );
+      assert.equal(new URL(page.url()).pathname, "/inbox");
+      await context.close();
+    }
+  );
+
+  await check(
+    "palette: Ctrl+K opens it, a second Ctrl+K closes it, and it stays shut over capture",
+    async () => {
+      const { context, page } = await signIn(baseURL, desktop);
+      await page.goto(`${baseURL}/`);
+      await page.waitForLoadState("networkidle");
+      await page.keyboard.press("Control+k");
+      await paletteDialog(page).waitFor({ state: "visible" });
+      await page.keyboard.press("Control+k");
+      await page.waitForFunction(
+        () => !document.querySelector("[data-command-palette]").open
+      );
+      await openCapture(page);
+      await page.keyboard.press("Control+k");
+      assert.equal(await paletteDialog(page).evaluate((d) => d.open), false);
+      await page.keyboard.press("Escape");
+      assert.equal(await captureDialog(page).evaluate((d) => d.open), false);
+      await context.close();
+    }
+  );
+
+  await check(
+    "palette: every Workbench workspace has a navigation command",
+    async () => {
+      const { context, page } = await signIn(baseURL, desktop);
+      await page.goto(`${baseURL}/`);
+      await headerCommands(page).click();
+      const labels = await paletteDialog(page)
+        .getByRole("option")
+        .allInnerTexts();
+      for (const name of [
+        "Go to Today",
+        "Go to Inbox",
+        "Go to Planning Desk",
+        "Go to Projects",
+        "Go to Notes",
+        "Go to Calendar",
+        "Go to Tasks",
+        "Go to Timeline",
+        "Go to Assignments",
+        "Go to Settings",
+        "Capture a task"
+      ])
+        assert.ok(
+          labels.some((l) => l.startsWith(name)),
+          `missing ${name}`
+        );
+      await page.keyboard.press("Escape");
+      await context.close();
+    }
+  );
+
+  await check(
+    "palette: a Go to command navigates with the keyboard",
+    async () => {
+      const { context, page } = await signIn(baseURL, desktop);
+      await page.goto(`${baseURL}/`);
+      await headerCommands(page).click();
+      await paletteDialog(page).getByRole("combobox").fill("planning desk");
+      await page.keyboard.press("Enter");
+      await page.waitForURL("**/planning");
+      await context.close();
+    }
+  );
+
+  await check(
+    "palette: the Capture command opens the overlay in place",
+    async () => {
+      const { context, page } = await signIn(baseURL, desktop);
+      await page.goto(`${baseURL}/notes`);
+      await headerCommands(page).click();
+      await paletteDialog(page).getByRole("combobox").fill("capture a");
+      await page.keyboard.press("Enter");
+      await captureDialog(page).waitFor({ state: "visible" });
+      assert.equal(new URL(page.url()).pathname, "/notes");
+      assert.equal(
+        await page.evaluate(() => document.activeElement?.id),
+        "capture-title-input"
+      );
+      await page.keyboard.press("Escape");
+      assert.equal(
+        await page.evaluate(() => document.activeElement?.textContent?.trim()),
+        "Commands"
+      );
+      await context.close();
+    }
+  );
+
+  await check(
+    "palette: searches tasks, projects, assignments and notes with type and context",
+    async () => {
+      const { context, page } = await signIn(baseURL, desktop);
+      await page.goto(`${baseURL}/`);
+      await headerCommands(page).click();
+      const input = paletteDialog(page).getByRole("combobox");
+      await input.fill("draft reading");
+      const task = paletteDialog(page).locator('[data-result-type="task"]', {
+        hasText: "Sample: draft reading list"
+      });
+      await task.waitFor();
+      assert.match(await task.innerText(), /TASK/i);
+      assert.match(await task.innerText(), /Todo/);
+      await input.fill("home lab");
+      const project = paletteDialog(page).locator(
+        '[data-result-type="project"]',
+        { hasText: "Sample: home lab rebuild" }
+      );
+      await project.waitFor();
+      assert.match(await project.innerText(), /PROJECT/i);
+      await input.fill("lab 4");
+      const assignment = paletteDialog(page).locator(
+        '[data-result-type="assignment"]',
+        { hasText: "Sample: lab 4 write-up" }
+      );
+      await assignment.waitFor();
+      assert.match(await assignment.innerText(), /SMP101/);
+      await input.fill("lab notes");
+      await paletteDialog(page)
+        .locator('[data-result-type="note"]', { hasText: "Sample: lab notes" })
+        .waitFor();
+      await context.close();
+    }
+  );
+
+  await check(
+    "palette: results are bounded and never the whole database",
+    async () => {
+      const { context, page } = await signIn(baseURL, desktop);
+      await page.goto(`${baseURL}/`);
+      await headerCommands(page).click();
+      await paletteDialog(page).getByRole("combobox").fill("sample");
+      await paletteDialog(page).locator("[data-result-type]").first().waitFor();
+      const counts = await paletteDialog(page)
+        .locator("[data-result-type]")
+        .evaluateAll((nodes) => {
+          const by = {};
+          for (const n of nodes)
+            by[n.dataset.resultType] = (by[n.dataset.resultType] ?? 0) + 1;
+          return { by, total: nodes.length };
+        });
+      assert.ok(counts.total <= 30, JSON.stringify(counts));
+      for (const n of Object.values(counts.by))
+        assert.ok(n <= 8, JSON.stringify(counts));
+      await context.close();
+    }
+  );
+
+  await check(
+    "palette: empty, short-query and error states are clear",
+    async () => {
+      const { context, page } = await signIn(baseURL, desktop);
+      await page.goto(`${baseURL}/`);
+      await headerCommands(page).click();
+      const input = paletteDialog(page).getByRole("combobox");
+      await input.fill("z");
+      await paletteDialog(page)
+        .getByText(/Type 2 or more characters/)
+        .waitFor();
+      await input.fill("qqqzzzxxx nothing");
+      await paletteDialog(page)
+        .getByText(/matches/)
+        .first()
+        .waitFor();
+      await page.route("**/*", (route) =>
+        route.request().method() === "POST" &&
+        route.request().headers()["next-action"]
+          ? route.abort()
+          : route.continue()
+      );
+      await input.fill("sample failing");
+      await paletteDialog(page)
+        .getByRole("button", { name: "Retry" })
+        .waitFor();
+      await page.unroute("**/*");
+      await paletteDialog(page).getByRole("button", { name: "Retry" }).click();
+      await paletteDialog(page)
+        .getByText(/matches/)
+        .first()
+        .waitFor();
+      await context.close();
+    }
+  );
+
+  await check(
+    "palette: a result opens in its inspector with arrow keys and Enter",
+    async () => {
+      const { context, page } = await signIn(baseURL, desktop);
+      await page.goto(`${baseURL}/`);
+      await headerCommands(page).click();
+      const input = paletteDialog(page).getByRole("combobox");
+      await input.fill("home lab rebuild");
+      await paletteDialog(page)
+        .locator('[data-result-type="project"]')
+        .first()
+        .waitFor();
+      for (let i = 0; i < 20; i += 1) {
+        const type = await page.evaluate(() => {
+          const id = document
+            .querySelector("[data-command-palette] [role=combobox]")
+            .getAttribute("aria-activedescendant");
+          return document.getElementById(id)?.dataset.resultType ?? "";
+        });
+        if (type === "project") break;
+        await page.keyboard.press("ArrowDown");
+      }
+      await page.keyboard.press("Enter");
+      await page.waitForURL("**/projects?edit=sample-project-1");
+      await page.locator("[data-inspector-open]").waitFor();
+      await context.close();
+    }
+  );
+
+  await check("palette: a result opens with the pointer", async () => {
+    const { context, page } = await signIn(baseURL, desktop);
+    await page.goto(`${baseURL}/`);
+    await headerCommands(page).click();
+    await paletteDialog(page).getByRole("combobox").fill("lab 4");
+    await paletteDialog(page)
+      .locator('[data-result-type="assignment"]')
+      .first()
+      .click();
+    await page.waitForURL("**/assignments?edit=sample-assign-due-1");
+    await context.close();
+  });
+
+  await check(
+    "palette: Complete from a task result, undo stays available across navigation",
+    async () => {
+      const { context, page } = await signIn(baseURL, desktop);
+      await page.goto(`${baseURL}/`);
+      await openCapture(page);
+      const title = unique("action");
+      await captureTitle(page).fill(title);
+      await submitCapture(page);
+      await headerCommands(page).click();
+      const input = paletteDialog(page).getByRole("combobox");
+      await input.fill(title);
+      const row = paletteDialog(page).locator('[data-result-type="task"]', {
+        hasText: title
+      });
+      await row.waitFor();
+      await page.keyboard.press("ArrowRight");
+      await page.keyboard.press("Enter");
+      await page.waitForFunction(
+        () => !document.querySelector("[data-command-palette]").open
+      );
+      await page
+        .locator("[data-layer-exempt][role=status]")
+        .filter({ hasText: title })
+        .waitFor();
+      // Navigate through the rail: the provider is not remounted.
+      await page
+        .locator('nav[aria-label="Primary"]')
+        .getByRole("link", { name: "Calendar" })
+        .click();
+      await page.waitForURL("**/calendar**");
+      await page
+        .locator("[data-layer-exempt][role=status]")
+        .filter({ hasText: title })
+        .getByRole("button", { name: "Undo" })
+        .click();
+      await page
+        .locator("[data-layer-exempt][role=status]")
+        .filter({ hasText: title })
+        .waitFor({ state: "detached" });
+      await page.goto(`${baseURL}/inbox`);
+      await page.getByText(title, { exact: true }).waitFor();
+      await context.close();
+    }
+  );
+
+  await check("palette: Plan for today from a task result", async () => {
+    const { context, page } = await signIn(baseURL, desktop);
+    await page.goto(`${baseURL}/`);
+    await openCapture(page);
+    const title = unique("plan-action");
+    await captureTitle(page).fill(title);
+    await submitCapture(page);
+    await headerCommands(page).click();
+    await paletteDialog(page).getByRole("combobox").fill(title);
+    const row = paletteDialog(page).locator('[data-result-type="task"]', {
+      hasText: title
+    });
+    await row.waitFor();
+    await row.getByRole("button", { name: /Plan for today/ }).click();
+    await page.waitForFunction(
+      () => !document.querySelector("[data-command-palette]").open
+    );
+    await page
+      .locator("[data-layer-exempt][role=status]")
+      .filter({ hasText: title })
+      .waitFor();
+    await page.goto(`${baseURL}/inbox`);
+    assert.equal(await page.getByText(title, { exact: true }).count(), 0);
+    await context.close();
+  });
+
+  await check(
+    "shortcuts: single keys are ignored while typing and work outside fields",
+    async () => {
+      const { context, page } = await signIn(baseURL, desktop);
+      await page.goto(`${baseURL}/tasks`);
+      await page.evaluate(() =>
+        localStorage.setItem("personalhub-single-key-shortcuts", "on")
+      );
+      await page.reload();
+      const search = page.getByLabel("Search tasks");
+      await search.waitFor();
+      await search.focus();
+      await page.keyboard.type("cnt/");
+      assert.equal(await search.inputValue(), "cnt/");
+      assert.equal(await captureDialog(page).evaluate((d) => d.open), false);
+      assert.equal(await paletteDialog(page).evaluate((d) => d.open), false);
+      await search.blur();
+      await page.locator("main").focus();
+      await page.keyboard.press("c");
+      await captureDialog(page).waitFor({ state: "visible" });
+      assert.equal(await captureTitle(page).inputValue(), "");
+      // Typing in the capture title is typing too.
+      await page.keyboard.type("cnd");
+      assert.equal(await captureTitle(page).inputValue(), "cnd");
+      assert.equal(new URL(page.url()).pathname, "/tasks");
+      await page.keyboard.press("Escape");
+      await page.evaluate(() =>
+        localStorage.removeItem("personalhub-single-key-shortcuts")
+      );
+      await context.close();
+    }
+  );
+
+  await check("capture: motion Off makes the overlay instant", async () => {
+    const { context, page } = await signIn(baseURL, desktop);
+    await page.goto(`${baseURL}/`);
+    await page.evaluate(() => {
+      localStorage.setItem("personalhub-motion", "off");
+      document.documentElement.dataset.motion = "off";
+    });
+    await openCapture(page);
+    const duration = await captureDialog(page).evaluate((d) =>
+      parseFloat(getComputedStyle(d).animationDuration)
+    );
+    assert.equal(duration, 0);
+    await page.keyboard.press("Escape");
+    await page.evaluate(() => localStorage.removeItem("personalhub-motion"));
+    await context.close();
+  });
+
+  await check(
+    "capture: reduced-motion preference makes the overlay instant",
+    async () => {
+      const { context, page } = await signIn(baseURL, {
+        ...desktop,
+        reducedMotion: "reduce"
+      });
+      await page.goto(`${baseURL}/`);
+      await openCapture(page);
+      const duration = await captureDialog(page).evaluate((d) =>
+        parseFloat(getComputedStyle(d).animationDuration)
+      );
+      assert.equal(duration, 0);
+      await context.close();
+    }
+  );
+
+  await check(
+    "capture: dark theme renders the overlay with a readable title field",
+    async () => {
+      const { context, page } = await signIn(baseURL, desktop);
+      await page.goto(`${baseURL}/`);
+      await page.evaluate(() =>
+        localStorage.setItem("personalhub-theme", "dark")
+      );
+      await page.reload();
+      await openCapture(page);
+      const colors = await captureTitle(page).evaluate((el) => {
+        const s = getComputedStyle(el);
+        return [s.color, s.backgroundColor];
+      });
+      assert.notEqual(colors[0], colors[1]);
+      await page.keyboard.press("Escape");
+      await page.evaluate(() => localStorage.removeItem("personalhub-theme"));
+      await context.close();
+    }
+  );
+
+  await check(
+    "mobile: one Capture entry opens a bottom sheet and a task can be captured",
+    async () => {
+      const { context, page } = await signIn(baseURL, mobile);
+      await page.goto(`${baseURL}/tasks`);
+      await page.getByRole("heading", { name: "Tasks", exact: true }).waitFor();
+      const visibleCapture = await page
+        .getByRole("button", { name: /^Capture/ })
+        .evaluateAll(
+          (nodes) => nodes.filter((n) => n.offsetParent !== null).length
+        );
+      assert.equal(visibleCapture, 1);
+      await page
+        .locator('nav[aria-label="Mobile"]')
+        .getByRole("button", { name: "Capture a task" })
+        .click();
+      await captureDialog(page).waitFor({ state: "visible" });
+      await page.waitForTimeout(500);
+      const box = await captureDialog(page).boundingBox();
+      assert.ok(
+        Math.abs(box.x) < 1 && Math.abs(box.width - 390) < 2,
+        JSON.stringify(box)
+      );
+      assert.ok(Math.abs(box.y + box.height - 844) < 2, JSON.stringify(box));
+      assert.equal(
+        await page.evaluate(() => document.activeElement?.id),
+        "capture-title-input"
+      );
+      const title = unique("mobile");
+      await captureTitle(page).fill(title);
+      await submitCapture(page);
+      assert.equal(new URL(page.url()).pathname, "/tasks");
+      assert.equal(
+        await page.evaluate(
+          () => document.documentElement.scrollWidth <= window.innerWidth
+        ),
+        true
+      );
+      await context.close();
+    }
+  );
+
+  await check(
+    "mobile: Today shows the primary content without a capture form",
+    async () => {
+      const { context, page } = await signIn(baseURL, mobile);
+      await page.goto(`${baseURL}/`);
+      await page.getByRole("heading", { name: "Today", exact: true }).waitFor();
+      assert.equal(
+        await page.locator('form[aria-label="Quick task capture"]').count(),
+        0
+      );
+      const top = await page
+        .locator('section[aria-labelledby="today-planned"]')
+        .boundingBox();
+      assert.ok(top.y < 400, `first section starts at ${top.y}`);
+      await context.close();
+    }
+  );
+
+  await check(
+    "mobile: the inspector sheet makes the page behind it inert and Escape closes it",
+    async () => {
+      const { context, page } = await signIn(baseURL, mobile);
+      await page.goto(`${baseURL}/tasks?edit=sample-task-planned-2`);
+      await page.locator("[data-inspector-open][role=dialog]").waitFor();
+      assert.equal(
+        await page
+          .locator('nav[aria-label="Mobile"]')
+          .evaluate((n) => n.hasAttribute("inert")),
+        true
+      );
+      assert.equal(
+        await page
+          .locator("header")
+          .evaluate((n) => n.closest("[inert]") !== null),
+        true
+      );
+      await page.keyboard.press("Escape");
+      await page.waitForFunction(
+        () => !document.querySelector("[data-inspector-open]")
+      );
+      assert.equal(
+        await page
+          .locator('nav[aria-label="Mobile"]')
+          .evaluate((n) => n.hasAttribute("inert")),
+        false
+      );
+      await context.close();
+    }
+  );
+
+  await check(
+    "mobile: the palette lists results and the sheet is usable at 390px",
+    async () => {
+      const { context, page } = await signIn(baseURL, mobile);
+      await page.goto(`${baseURL}/`);
+      await page.getByRole("button", { name: "Open command palette" }).click();
+      await paletteDialog(page).getByRole("combobox").fill("home lab");
+      await paletteDialog(page)
+        .locator('[data-result-type="project"]')
+        .first()
+        .waitFor();
+      const box = await paletteDialog(page).boundingBox();
+      assert.ok(box.x >= 0 && box.x + box.width <= 390, JSON.stringify(box));
+      await page.keyboard.press("Escape");
+      await context.close();
+    }
+  );
+
+  await check(
+    "flag off: v4.0 keeps its capture form and palette, with no overlay or search",
+    async () => {
+      if (!offURL) return;
+      const { context, page, errors } = await signIn(offURL, desktop);
+      await page.goto(`${offURL}/tasks`);
+      await page.locator('form[aria-label="Quick task capture"]').waitFor();
+      assert.equal(await page.locator("[data-capture-overlay]").count(), 0);
+      await page.waitForLoadState("networkidle");
+      await page.keyboard.press("Control+k");
+      await page.getByRole("dialog", { name: "Commands" }).waitFor();
+      const labels = await page.getByRole("option").allInnerTexts();
+      assert.ok(labels.some((l) => l.startsWith("Capture a task")));
+      assert.ok(!labels.some((l) => /Planning Desk|Inbox/.test(l)));
+      await page
+        .locator('[role="combobox"][aria-label="Filter commands"]')
+        .fill("draft reading");
+      await page.waitForTimeout(600);
+      assert.equal(await page.locator("[data-result-type]").count(), 0);
+      assert.deepEqual(errors, []);
       await context.close();
     }
   );

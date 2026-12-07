@@ -192,6 +192,12 @@ html[data-motion="off"] {
     transform: translateX(12px);
   }
 }
+@keyframes wb-pop {
+  from {
+    transform: scale(0.97) translateY(4px);
+    opacity: 0;
+  }
+}
 @keyframes wb-sheet {
   from {
     transform: translateY(24px);

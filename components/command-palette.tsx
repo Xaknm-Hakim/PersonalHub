@@ -3,8 +3,24 @@
 import * as React from "react";
 import { useRouter } from "next/navigation";
 import { Command } from "lucide-react";
+import { planTaskAction } from "@/app/planning/actions";
+import { searchWorkspaceAction } from "@/app/search/actions";
+import { completeTaskWithUndoAction } from "@/app/tasks/actions";
 import { Button } from "@/components/ui/button";
 import { openSectionEvent } from "@/components/mobile-sections";
+import { requestCapture } from "@/components/workbench/capture-overlay";
+import { useOptionalWorkbenchUndo } from "@/components/workbench/undo-toast";
+import { trapTab } from "@/lib/focus-trap";
+import { layerIds, layers } from "@/lib/layer-stack";
+import {
+  MIN_QUERY_LENGTH,
+  nextActionIndex,
+  normalizeSearchQuery,
+  searchActionLabels,
+  searchTypeLabels,
+  type SearchAction,
+  type SearchHit
+} from "@/lib/search";
 import { readPreference, writePreference } from "@/lib/browser-storage";
 import { captureHref } from "@/lib/navigation";
 import {
@@ -15,6 +31,8 @@ import {
   shouldRunSingleKey,
   singleKeyDestination,
   singleKeyPreferenceKey,
+  workbenchPaletteCommands,
+  workbenchSingleKey,
   type PaletteCommand,
   type TargetLike
 } from "@/lib/shortcuts";
@@ -23,6 +41,18 @@ import { cn } from "@/lib/utils";
 const mainId = "main";
 const captureFieldId = "quick-title";
 const tasksPath = "/tasks";
+type Item =
+  | { kind: "command"; command: PaletteCommand }
+  | { kind: "result"; hit: SearchHit };
+
+type SearchState =
+  | { status: "idle" }
+  | { status: "loading"; query: string }
+  | { status: "error"; query: string; message: string }
+  | { status: "ok"; query: string; results: SearchHit[]; today: string };
+
+const searchDelayMs = 180;
+
 /** Dispatched by the shell's trigger button to open the palette. */
 export const openPaletteEvent = "personalhub:open-palette";
 
@@ -117,8 +147,14 @@ export function PaletteTrigger({
  * navigation. It lists commands only. Task search goes through the Tasks
  * page's existing ?q= filter.
  */
-export function CommandPalette() {
+export function CommandPalette({
+  workbench = false
+}: {
+  /** The Workbench palette adds workspace search, contextual actions and global capture. */
+  workbench?: boolean;
+} = {}) {
   const router = useRouter();
+  const undo = useOptionalWorkbenchUndo();
   const dialogRef = React.useRef<HTMLDialogElement>(null);
   const inputRef = React.useRef<HTMLInputElement>(null);
   const openerRef = React.useRef<HTMLElement | null>(null);
@@ -129,19 +165,85 @@ export function CommandPalette() {
   const [singleKeyOn, setSingleKeyOn] = React.useState(false);
   const [isMac, setIsMac] = React.useState(false);
   const [announcement, setAnnouncement] = React.useState("");
+  const [search, setSearch] = React.useState<SearchState>({ status: "idle" });
+  const [actionIndex, setActionIndex] = React.useState(-1);
+  const [working, setWorking] = React.useState(false);
+  const [actionError, setActionError] = React.useState("");
+  const searchSeq = React.useRef(0);
+  const [retry, setRetry] = React.useState(0);
 
   React.useEffect(() => {
     setIsMac(isMacPlatform());
     setSingleKeyOn(readPreference(singleKeyPreferenceKey) === "on");
   }, []);
 
-  const commands = React.useMemo(() => {
-    const list = filterCommands(paletteCommands(singleKeyOn), query);
+  const items = React.useMemo<Item[]>(() => {
+    const base = workbench
+      ? workbenchPaletteCommands(singleKeyOn)
+      : paletteCommands(singleKeyOn);
+    const list: Item[] = filterCommands(base, query).map((command) => ({
+      kind: "command",
+      command
+    }));
+    if (workbench && search.status === "ok")
+      for (const hit of search.results) list.push({ kind: "result", hit });
     const find = findTasksCommand(query);
-    return find ? [...list, find] : list;
-  }, [query, singleKeyOn]);
+    if (find) list.push({ kind: "command", command: find });
+    return list;
+  }, [query, singleKeyOn, workbench, search]);
 
-  const activeIndex = Math.min(active, Math.max(commands.length - 1, 0));
+  const activeIndex = Math.min(active, Math.max(items.length - 1, 0));
+  const activeItem = items[activeIndex];
+  const activeActions: SearchAction[] =
+    activeItem?.kind === "result" ? activeItem.hit.actions : [];
+
+  // Debounced, bounded server search. A response for an older query is dropped.
+  React.useEffect(() => {
+    if (!workbench || !open) return;
+    const normalized = normalizeSearchQuery(query);
+    searchSeq.current += 1;
+    const seq = searchSeq.current;
+    if (!normalized) {
+      setSearch({ status: "idle" });
+      return;
+    }
+    setSearch({ status: "loading", query: normalized });
+    const timer = window.setTimeout(() => {
+      searchWorkspaceAction(normalized).then(
+        (response) => {
+          if (seq !== searchSeq.current) return;
+          if (response.ok) {
+            setSearch({
+              status: "ok",
+              query: normalized,
+              results: response.results,
+              today: response.today
+            });
+            setAnnouncement(
+              response.results.length
+                ? `${response.results.length} results for ${normalized}.`
+                : `No results for ${normalized}.`
+            );
+          } else {
+            setSearch({
+              status: "error",
+              query: normalized,
+              message: response.message
+            });
+          }
+        },
+        () => {
+          if (seq !== searchSeq.current) return;
+          setSearch({
+            status: "error",
+            query: normalized,
+            message: "Search failed. Check your connection and try again."
+          });
+        }
+      );
+    }, searchDelayMs);
+    return () => window.clearTimeout(timer);
+  }, [query, open, workbench, retry]);
 
   React.useEffect(() => {
     const dialog = dialogRef.current;
@@ -160,20 +262,36 @@ export function CommandPalette() {
     document
       .getElementById(`command-option-${activeIndex}`)
       ?.scrollIntoView({ block: "nearest" });
-  }, [activeIndex, open, commands.length]);
+  }, [activeIndex, open, items.length]);
+
+  // The palette is a layer, so Escape closes it only while it is the top one.
+  React.useEffect(() => {
+    if (!open || !workbench) return;
+    return layers.push(layerIds.palette);
+  }, [open, workbench]);
 
   const openPalette = React.useCallback(() => {
     openerRef.current =
-      document.activeElement instanceof HTMLElement
+      document.activeElement instanceof HTMLElement &&
+      document.activeElement !== document.body
         ? document.activeElement
         : null;
     setQuery("");
     setActive(0);
+    setActionIndex(-1);
+    setActionError("");
+    setSearch({ status: "idle" });
     setOpen(true);
   }, []);
 
+  const onCancel = (event: React.SyntheticEvent) => {
+    if (workbench && !layers.ownsEscape(layerIds.palette))
+      event.preventDefault();
+  };
+
   const handleClose = () => {
     setOpen(false);
+    layers.remove(layerIds.palette);
     const opener = openerRef.current;
     openerRef.current = null;
     if (opener && opener.isConnected) {
@@ -195,7 +313,76 @@ export function CommandPalette() {
     );
   };
 
+  const runResult = (hit: SearchHit) => {
+    openerRef.current = null;
+    setOpen(false);
+    router.push(hit.href);
+  };
+
+  const runAction = async (
+    hit: SearchHit,
+    action: SearchAction,
+    today: string
+  ) => {
+    if (working || !undo) return;
+    setWorking(true);
+    setActionError("");
+    const ticket = undo.begin();
+    const form = new FormData();
+    form.set("id", hit.id);
+    try {
+      if (action === "complete") {
+        const result = await completeTaskWithUndoAction(form);
+        if (!result.ok) {
+          setActionError(result.message);
+          return;
+        }
+        if (result.undo)
+          undo.report(ticket, { title: hit.title, record: result.undo });
+      } else {
+        form.set("startDate", today);
+        const result = await planTaskAction(form);
+        if (!result.ok) {
+          setActionError(result.message);
+          return;
+        }
+        if (result.undo)
+          undo.report(ticket, {
+            title: result.title,
+            record: result.undo,
+            verb: result.verb
+          });
+      }
+      setOpen(false);
+    } catch {
+      setActionError("That did not work. Try again.");
+    } finally {
+      setWorking(false);
+    }
+  };
+
+  const runItem = (item: Item, action = -1) => {
+    if (item.kind === "result") {
+      if (action >= 0 && search.status === "ok") {
+        void runAction(item.hit, item.hit.actions[action], search.today);
+        return;
+      }
+      runResult(item.hit);
+      return;
+    }
+    runCommand(item.command);
+  };
+
   const runCommand = (command: PaletteCommand) => {
+    if (command.action === "open-capture") {
+      // Capture opens over the page, which stays where it is. Focus goes back
+      // to what opened the palette when capture closes.
+      const opener = openerRef.current;
+      openerRef.current = null;
+      dialogRef.current?.close();
+      requestCapture(opener);
+      return;
+    }
     if (command.action === "toggle-single-key") {
       setOpen(false);
       toggleSingleKeys();
@@ -242,6 +429,16 @@ export function CommandPalette() {
         return;
       const target = targetLike(event.target);
       if (!shouldRunSingleKey(event, target, singleKeyOn)) return;
+      if (workbench) {
+        const destination = workbenchSingleKey(event.key);
+        if (!destination) return;
+        event.preventDefault();
+        if (destination.kind === "capture") requestCapture();
+        else if (destination.kind === "palette") openPalette();
+        else if (destination.href !== window.location.pathname)
+          router.push(destination.href);
+        return;
+      }
       const href = singleKeyDestination(event.key);
       if (!href) return;
       event.preventDefault();
@@ -259,29 +456,50 @@ export function CommandPalette() {
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener(openPaletteEvent, openPalette);
     };
-  }, [openPalette, router, singleKeyOn]);
+  }, [openPalette, router, singleKeyOn, workbench]);
 
   const onInputKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    const count = items.length;
     if (event.key === "ArrowDown") {
       event.preventDefault();
-      setActive(commands.length ? (activeIndex + 1) % commands.length : 0);
+      setActionIndex(-1);
+      setActive(count ? (activeIndex + 1) % count : 0);
     } else if (event.key === "ArrowUp") {
       event.preventDefault();
-      setActive(
-        commands.length
-          ? (activeIndex - 1 + commands.length) % commands.length
-          : 0
-      );
-    } else if (event.key === "Enter") {
-      const command = commands[activeIndex];
-      if (!command) return;
+      setActionIndex(-1);
+      setActive(count ? (activeIndex - 1 + count) % count : 0);
+    } else if (
+      event.key === "ArrowRight" &&
+      activeActions.length &&
+      event.currentTarget.selectionStart === event.currentTarget.value.length
+    ) {
       event.preventDefault();
-      runCommand(command);
+      setActionIndex(nextActionIndex(actionIndex, activeActions.length, 1));
+    } else if (event.key === "ArrowLeft" && actionIndex >= 0) {
+      event.preventDefault();
+      setActionIndex(nextActionIndex(actionIndex, activeActions.length, -1));
+    } else if (event.key === "Enter") {
+      const item = items[activeIndex];
+      if (!item) return;
+      event.preventDefault();
+      runItem(item, actionIndex);
     }
   };
 
   const shortcutLabel = isMac ? "⌘K" : "Ctrl K";
+  const searching = workbench && search.status === "loading";
+  const searchEmpty =
+    workbench &&
+    search.status === "ok" &&
+    search.results.length === 0 &&
+    items.every((item) => item.kind === "command");
+  const activeDescendant = activeItem
+    ? actionIndex >= 0 && activeActions[actionIndex]
+      ? `command-option-${activeIndex}-action-${actionIndex}`
+      : `command-option-${activeIndex}`
+    : undefined;
+  let lastGroup = "";
 
   return (
     <>
@@ -291,8 +509,19 @@ export function CommandPalette() {
       <dialog
         ref={dialogRef}
         aria-labelledby="command-palette-title"
+        data-command-palette
+        onKeyDown={(event) => {
+          if (workbench) trapTab(event.nativeEvent, event.currentTarget);
+        }}
+        onCancel={onCancel}
         onClose={handleClose}
-        className="m-auto w-[min(92vw,32rem)] rounded-xl border bg-card p-0 text-card-foreground shadow-lg backdrop:bg-foreground/30"
+        onClick={(event) => {
+          if (event.target === event.currentTarget) dialogRef.current?.close();
+        }}
+        className={cn(
+          "m-auto w-[min(92vw,32rem)] rounded-xl border bg-card p-0 text-card-foreground shadow-lg backdrop:bg-foreground/30",
+          workbench && "[animation:wb-pop_var(--motion-enter)_ease-out]"
+        )}
       >
         <div className="p-4">
           <h2
@@ -305,22 +534,28 @@ export function CommandPalette() {
             ref={inputRef}
             type="text"
             role="combobox"
-            aria-label="Filter commands"
+            aria-label={
+              workbench
+                ? "Search commands and your workspace"
+                : "Filter commands"
+            }
             aria-expanded="true"
             aria-controls="command-palette-list"
             aria-autocomplete="list"
-            aria-activedescendant={
-              commands[activeIndex]
-                ? `command-option-${activeIndex}`
-                : undefined
-            }
+            aria-activedescendant={activeDescendant}
             value={query}
             onChange={(event) => {
               setQuery(event.target.value);
               setActive(0);
+              setActionIndex(-1);
+              setActionError("");
             }}
             onKeyDown={onInputKeyDown}
-            placeholder="Type a command"
+            placeholder={
+              workbench
+                ? "Type a command, or search tasks, assignments, projects and notes"
+                : "Type a command"
+            }
             autoComplete="off"
             spellCheck={false}
             className="mt-3 flex h-11 w-full rounded-md border border-control-border bg-background px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -329,9 +564,10 @@ export function CommandPalette() {
             id="command-palette-list"
             role="listbox"
             aria-label="Commands"
-            className="mt-3 max-h-80 space-y-1 overflow-y-auto"
+            aria-busy={searching}
+            className="mt-3 max-h-[min(60vh,28rem)] space-y-1 overflow-y-auto"
           >
-            {commands.length === 0 ? (
+            {items.length === 0 ? (
               <li
                 role="presentation"
                 className="px-3 py-2 text-sm text-muted-foreground"
@@ -339,33 +575,164 @@ export function CommandPalette() {
                 No commands match.
               </li>
             ) : null}
-            {commands.map((command, index) => (
-              <li
-                key={command.id}
-                id={`command-option-${index}`}
-                role="option"
-                aria-selected={index === activeIndex}
-                onMouseMove={() => setActive(index)}
-                onClick={() => runCommand(command)}
-                className={cn(
-                  "flex min-h-11 cursor-pointer items-center justify-between gap-3 rounded-md px-3 text-sm",
-                  index === activeIndex
-                    ? "bg-accent text-accent-foreground"
-                    : "text-foreground"
-                )}
-              >
-                <span>{command.label}</span>
-                {command.hint ? (
-                  <kbd className="rounded border px-1.5 text-xs text-muted-foreground">
-                    {command.hint}
-                  </kbd>
-                ) : null}
-              </li>
-            ))}
+            {items.map((item, index) => {
+              const group =
+                item.kind === "result" ? searchTypeLabels[item.hit.type] : "";
+              const heading =
+                workbench && item.kind === "result" && group !== lastGroup
+                  ? group
+                  : null;
+              lastGroup = item.kind === "result" ? group : lastGroup;
+              const selected = index === activeIndex;
+              if (item.kind === "command") {
+                const { command } = item;
+                return (
+                  <li
+                    key={command.id}
+                    id={`command-option-${index}`}
+                    role="option"
+                    aria-selected={selected}
+                    onMouseMove={() => setActive(index)}
+                    onClick={() => runCommand(command)}
+                    className={cn(
+                      "flex min-h-11 cursor-pointer items-center justify-between gap-3 rounded-md px-3 text-sm",
+                      selected
+                        ? "bg-accent text-accent-foreground"
+                        : "text-foreground"
+                    )}
+                  >
+                    <span>{command.label}</span>
+                    {command.hint ? (
+                      <kbd className="rounded border px-1.5 text-xs text-muted-foreground">
+                        {command.hint}
+                      </kbd>
+                    ) : null}
+                  </li>
+                );
+              }
+              const { hit } = item;
+              return (
+                <React.Fragment key={`${hit.type}-${hit.id}`}>
+                  {heading ? (
+                    <li
+                      role="presentation"
+                      className="px-3 pt-2 text-xs font-medium uppercase text-muted-foreground"
+                    >
+                      {heading}s
+                    </li>
+                  ) : null}
+                  <li
+                    id={`command-option-${index}`}
+                    role="option"
+                    aria-selected={selected}
+                    data-result-type={hit.type}
+                    onMouseMove={() => setActive(index)}
+                    onClick={() => runResult(hit)}
+                    className={cn(
+                      "flex min-h-11 cursor-pointer flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-md px-3 py-1.5 text-sm",
+                      selected
+                        ? "bg-accent text-accent-foreground"
+                        : "text-foreground"
+                    )}
+                  >
+                    <span className="min-w-0 flex-1 basis-48">
+                      <span className="flex items-center gap-2">
+                        <span className="shrink-0 rounded border px-1.5 text-[11px] font-medium uppercase text-muted-foreground">
+                          {searchTypeLabels[hit.type]}
+                        </span>
+                        <span className="min-w-0 truncate font-medium">
+                          {hit.title}
+                        </span>
+                      </span>
+                      {hit.context ? (
+                        <span className="block truncate text-xs text-muted-foreground">
+                          {hit.context}
+                        </span>
+                      ) : null}
+                    </span>
+                    {hit.actions.length ? (
+                      <span
+                        className={cn(
+                          "gap-1",
+                          selected ? "flex" : "hidden [@media(hover:none)]:flex"
+                        )}
+                      >
+                        {hit.actions.map((action, actionPosition) => (
+                          <button
+                            key={action}
+                            type="button"
+                            tabIndex={-1}
+                            id={`command-option-${index}-action-${actionPosition}`}
+                            disabled={working || search.status !== "ok"}
+                            aria-label={`${searchActionLabels[action]}: ${hit.title}`}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              if (search.status === "ok")
+                                void runAction(hit, action, search.today);
+                            }}
+                            className={cn(
+                              "min-h-9 rounded-md border bg-background px-2 text-xs font-medium text-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                              selected &&
+                                actionIndex === actionPosition &&
+                                "ring-2 ring-ring"
+                            )}
+                          >
+                            {searchActionLabels[action]}
+                          </button>
+                        ))}
+                      </span>
+                    ) : null}
+                  </li>
+                </React.Fragment>
+              );
+            })}
           </ul>
-          <p className="mt-3 text-xs text-muted-foreground">
-            {shortcutLabel} opens this list. Single-key shortcuts are{" "}
-            {singleKeyOn ? "on" : "off"}; they never work while typing.
+          {workbench ? (
+            <div className="mt-2 min-h-5 text-xs" aria-live="polite">
+              {actionError ? (
+                <p role="alert" className="text-destructive">
+                  {actionError}
+                </p>
+              ) : working ? (
+                <p className="text-muted-foreground">Working…</p>
+              ) : searching ? (
+                <p className="text-muted-foreground">Searching…</p>
+              ) : search.status === "error" ? (
+                <p className="flex items-center gap-2 text-destructive">
+                  <span role="alert">{search.message}</span>
+                  <button
+                    type="button"
+                    onClick={() => setRetry((n) => n + 1)}
+                    className="rounded px-1 font-medium underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    Retry
+                  </button>
+                </p>
+              ) : searchEmpty ? (
+                <p className="text-muted-foreground">
+                  Nothing in your tasks, assignments, projects or notes matches
+                  &ldquo;{search.status === "ok" ? search.query : ""}&rdquo;.
+                </p>
+              ) : query.trim().length > 0 &&
+                query.trim().length < MIN_QUERY_LENGTH ? (
+                <p className="text-muted-foreground">
+                  Type {MIN_QUERY_LENGTH} or more characters to search your
+                  workspace.
+                </p>
+              ) : null}
+            </div>
+          ) : null}
+          <p className="mt-2 text-xs text-muted-foreground">
+            {/* Keyboard hints apply only where a keyboard is likely; touch gets a plain instruction. */}
+            <span className="hidden md:inline">
+              {shortcutLabel} opens this list.{" "}
+              {workbench
+                ? "Up and Down choose, Right reaches a task's actions, Enter runs, Escape closes. "
+                : ""}
+            </span>
+            <span className="md:hidden">Tap a result to run it. </span>
+            Single-key shortcuts are {singleKeyOn ? "on" : "off"}; they never
+            work while typing.
           </p>
         </div>
       </dialog>

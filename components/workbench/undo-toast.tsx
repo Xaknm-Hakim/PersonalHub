@@ -132,6 +132,7 @@ function UndoToast({
     <div
       role="status"
       aria-live="polite"
+      data-layer-exempt
       className="fixed inset-x-3 bottom-20 z-[60] mx-auto flex max-w-md items-center gap-3 rounded-xl border bg-card px-4 py-3 text-sm shadow-lg md:bottom-6"
     >
       <div className="min-w-0 flex-1">
