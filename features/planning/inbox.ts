@@ -2,15 +2,19 @@ import { isTaskClosed } from "@/lib/domain/status";
 
 /**
  * Inbox and Today semantics for v5.0. Pure functions, so the rules are tested
- * without a database. Dates are "YYYY-MM-DD" strings or null.
+ * without a database. Dates are "YYYY-MM-DD" strings or null, using the same
+ * date-only convention as the rest of the app.
  *
  * - Inbox: an open task with neither a start date nor a due date. Completed
  *   and cancelled tasks are excluded, and assignments are never inbox items.
- * - Today: a due date equal to the day, or, for a task with no due date, a
- *   start date equal to the day (planned work). A task whose start and due
- *   dates coincide appears once, as due. Deadlines are never changed.
+ * - Today placement for an open task:
+ *   - due: the due date is the day. A task whose start and due dates both
+ *     fall on the day appears once, as due.
+ *   - planned: the start date is the day and the due date is absent or later.
+ *     Planned work never changes the deadline.
+ *   - none otherwise. Closed tasks never appear.
  *
- * Existing planning surfaces key on dueDate only; they are not changed here.
+ * Calendar, Timeline and the MCP planning output are changed in later phases.
  */
 export type TaskDates = {
   status: string;
@@ -30,6 +34,6 @@ export function todayPlacement(
 ): TodayPlacement | null {
   if (isTaskClosed(task.status)) return null;
   if (task.dueDate === day) return "due";
-  if (!task.dueDate && task.startDate === day) return "planned";
+  if (task.startDate === day) return "planned";
   return null;
 }

@@ -31,7 +31,25 @@ describe("Today placement", () => {
     );
   });
 
-  it("shows a start-and-due task once, as due", () => {
+  it("places a start-today task with a later deadline as planned", () => {
+    expect(
+      todayPlacement(
+        { ...base, startDate: today, dueDate: "2026-12-12" },
+        today
+      )
+    ).toBe("planned");
+  });
+
+  it("places a start-today task with an earlier deadline as planned", () => {
+    expect(
+      todayPlacement(
+        { ...base, startDate: today, dueDate: "2026-12-01" },
+        today
+      )
+    ).toBe("planned");
+  });
+
+  it("shows a start-and-due task on the same day once, as due", () => {
     expect(
       todayPlacement({ ...base, startDate: today, dueDate: today }, today)
     ).toBe("due");
@@ -47,11 +65,14 @@ describe("Today placement", () => {
     expect(
       todayPlacement({ ...base, status: "done", dueDate: today }, today)
     ).toBeNull();
+    expect(
+      todayPlacement({ ...base, status: "cancelled", startDate: today }, today)
+    ).toBeNull();
   });
 
-  it("does not move the deadline when planning changes the start date", () => {
-    const task = { ...base, startDate: today, dueDate: "2026-12-10" };
-    expect(todayPlacement(task, today)).toBeNull();
-    expect(task.dueDate).toBe("2026-12-10");
+  it("never changes the deadline when a task is planned for today", () => {
+    const task = { ...base, startDate: today, dueDate: "2026-12-12" };
+    expect(todayPlacement(task, today)).toBe("planned");
+    expect(task.dueDate).toBe("2026-12-12");
   });
 });

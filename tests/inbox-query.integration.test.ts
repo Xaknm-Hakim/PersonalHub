@@ -45,6 +45,20 @@ beforeEach(async () => {
         title: "Later",
         status: "todo",
         startDate: new Date("2026-12-08T00:00:00Z")
+      },
+      {
+        id: "planned-early-due",
+        title: "Planned, deadline earlier",
+        status: "todo",
+        startDate: new Date(`${day}T00:00:00Z`),
+        dueDate: new Date("2026-12-01T00:00:00Z")
+      },
+      {
+        id: "planned-later-due",
+        title: "Planned, deadline later",
+        status: "todo",
+        startDate: new Date(`${day}T00:00:00Z`),
+        dueDate: new Date("2026-12-20T00:00:00Z")
       }
     ]
   });
@@ -56,12 +70,25 @@ describe("Inbox and Today queries", () => {
     expect(ids).toEqual(["inbox"]);
   });
 
-  it("returns due and planned tasks for Today, each once, without closed tasks", async () => {
+  it("returns each open task that is due or starts today once, with its placement", async () => {
     const rows = await todayTaskRows(day);
-    expect(rows.map((row) => row.id).sort()).toEqual([
-      "both",
-      "due-only",
-      "start-only"
-    ]);
+    const placements = Object.fromEntries(
+      rows.map((row) => [row.id, row.placement])
+    );
+    expect(placements).toEqual({
+      both: "due",
+      "due-only": "due",
+      "start-only": "planned",
+      "planned-early-due": "planned",
+      "planned-later-due": "planned"
+    });
+    expect(rows).toHaveLength(5);
+  });
+
+  it("keeps the deadline of a planned task unchanged", async () => {
+    const row = await prisma.task.findUniqueOrThrow({
+      where: { id: "planned-later-due" }
+    });
+    expect(row.dueDate?.toISOString().slice(0, 10)).toBe("2026-12-20");
   });
 });
