@@ -49,21 +49,23 @@ export function WorkbenchAssignmentList({
             key={a.id}
             className={`flex flex-wrap items-center gap-2 px-3 py-2 ${selected ? "bg-accent/60" : ""} ${overdue ? "border-l-2 border-l-destructive" : ""}`}
           >
-            <div className="min-w-0 flex-1 basis-48">
+            <div className="min-w-0 flex-1 basis-56">
               <Link
                 href={`/assignments?edit=${a.id}#editor`}
                 aria-current={selected ? "true" : undefined}
-                className="block truncate rounded text-sm font-medium hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className="block break-words rounded text-sm font-medium hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
                 <span className="text-muted-foreground">{a.courseCode}</span>{" "}
                 {a.title}
               </Link>
-              <p className="truncate text-xs text-muted-foreground">
+              <p className="break-words text-xs text-muted-foreground">
                 {meta.join(" · ")}
               </p>
             </div>
             {a.priority !== "medium" && (
-              <Badge className={priorityClass(a.priority)}>{a.priority}</Badge>
+              <Badge className={`shrink-0 ${priorityClass(a.priority)}`}>
+                {a.priority}
+              </Badge>
             )}
             {overdue && (
               <Badge className="border-destructive text-destructive">
@@ -80,6 +82,7 @@ export function WorkbenchAssignmentList({
                   type="submit"
                   size="sm"
                   variant="outline"
+                  className="min-h-11 md:min-h-9"
                   aria-label={`Complete ${a.title}`}
                 >
                   Complete
