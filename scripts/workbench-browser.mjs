@@ -2579,7 +2579,9 @@ if (baseURL) {
     async () => {
       const { context, page } = await signIn(baseURL, mobile);
       await page.goto(`${baseURL}/`);
-      await page.getByRole("button", { name: "Open command palette" }).click();
+      await page
+        .getByRole("button", { name: "Search or run a command" })
+        .click();
       await paletteDialog(page).getByRole("combobox").fill("home lab");
       await paletteDialog(page)
         .locator('[data-result-type="project"]')

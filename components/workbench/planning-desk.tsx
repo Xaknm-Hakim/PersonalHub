@@ -2,6 +2,7 @@
 
 import {
   CalendarDays,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   SlidersHorizontal
@@ -659,14 +660,20 @@ function DeskRow({
   mode: "backlog" | "planned";
 }) {
   const [picking, setPicking] = React.useState(false);
+  const [menu, setMenu] = React.useState(false);
+  const firstMoveRef = React.useRef<HTMLButtonElement>(null);
   const [date, setDate] = React.useState(row.startDate ?? day);
   const pickerRef = React.useRef<HTMLInputElement>(null);
   const toggleRef = React.useRef<HTMLButtonElement>(null);
   React.useEffect(() => {
     if (picking) pickerRef.current?.focus();
   }, [picking]);
+  React.useEffect(() => {
+    if (menu) firstMoveRef.current?.focus();
+  }, [menu]);
   const act = (startDate: string | null) => {
     setPicking(false);
+    setMenu(false);
     onMove(row, startDate);
   };
   return (
@@ -714,53 +721,108 @@ function DeskRow({
             <Button
               type="button"
               size="sm"
-              variant="outline"
-              className={cn(btn, "hidden md:inline-flex")}
-              disabled={pending}
-              aria-label={`Move ${row.title} to ${formatDayShort(shiftDayKey(day, -1))}`}
-              onClick={() => act(shiftDayKey(day, -1))}
-            >
-              Day before
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              className={cn(btn, "hidden md:inline-flex")}
-              disabled={pending}
-              aria-label={`Move ${row.title} to ${formatDayShort(shiftDayKey(day, 1))}`}
-              onClick={() => act(shiftDayKey(day, 1))}
-            >
-              Day after
-            </Button>
-            <Button
-              type="button"
-              size="sm"
               variant="ghost"
               className={btn}
               disabled={pending}
-              aria-label={`Move ${row.title} back to the backlog`}
+              aria-label={`Unplan ${row.title}`}
+              title="Move back to the backlog"
               onClick={() => act(null)}
             >
               Unplan
             </Button>
+            <Button
+              ref={toggleRef}
+              type="button"
+              size="sm"
+              variant="outline"
+              className={btn}
+              disabled={pending}
+              aria-expanded={menu}
+              aria-controls={`plan-move-${row.id}`}
+              aria-label={`Move ${row.title}`}
+              onClick={() => {
+                setPicking(false);
+                setMenu((open) => !open);
+              }}
+            >
+              Move
+              <ChevronDown
+                className={cn("ml-1 h-4 w-4", menu && "rotate-180")}
+                aria-hidden="true"
+              />
+            </Button>
           </>
         )}
-        <Button
-          ref={toggleRef}
-          type="button"
-          size="sm"
-          variant="ghost"
-          className={btn}
-          disabled={pending}
-          aria-expanded={picking}
-          aria-label={`Choose another day for ${row.title}`}
-          onClick={() => setPicking((open) => !open)}
-        >
-          <CalendarDays className="h-4 w-4 md:hidden" aria-hidden="true" />
-          <span className="hidden md:inline">Other day</span>
-        </Button>
+        {mode === "backlog" && (
+          <Button
+            ref={toggleRef}
+            type="button"
+            size="sm"
+            variant="ghost"
+            className={btn}
+            disabled={pending}
+            aria-expanded={picking}
+            aria-label={`Choose another day for ${row.title}`}
+            onClick={() => setPicking((open) => !open)}
+          >
+            <CalendarDays className="h-4 w-4 md:hidden" aria-hidden="true" />
+            <span className="hidden md:inline">Other day</span>
+          </Button>
+        )}
       </div>
+      {menu && mode === "planned" && (
+        <div
+          id={`plan-move-${row.id}`}
+          role="group"
+          aria-label={`Move ${row.title}`}
+          className="flex w-full flex-wrap items-center gap-2"
+          onKeyDown={(event) => {
+            if (event.key === "Escape") {
+              event.stopPropagation();
+              setMenu(false);
+              toggleRef.current?.focus();
+            }
+          }}
+        >
+          <Button
+            ref={firstMoveRef}
+            type="button"
+            size="sm"
+            variant="outline"
+            className={btn}
+            disabled={pending}
+            aria-label={`Move ${row.title} to ${formatDayShort(shiftDayKey(day, -1))}`}
+            onClick={() => act(shiftDayKey(day, -1))}
+          >
+            Day before
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className={btn}
+            disabled={pending}
+            aria-label={`Move ${row.title} to ${formatDayShort(shiftDayKey(day, 1))}`}
+            onClick={() => act(shiftDayKey(day, 1))}
+          >
+            Day after
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className={btn}
+            disabled={pending}
+            aria-label={`Choose another day for ${row.title}`}
+            onClick={() => {
+              setMenu(false);
+              setPicking(true);
+            }}
+          >
+            Other day
+          </Button>
+        </div>
+      )}
       {picking && (
         <form
           className="flex w-full flex-wrap items-center gap-2"
@@ -790,32 +852,6 @@ function DeskRow({
           <Button type="submit" size="sm" className={btn} disabled={pending}>
             Set day
           </Button>
-          {mode === "planned" && (
-            <>
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                className={cn(btn, "md:hidden")}
-                disabled={pending}
-                aria-label={`Move ${row.title} to ${formatDayShort(shiftDayKey(day, -1))}`}
-                onClick={() => act(shiftDayKey(day, -1))}
-              >
-                Day before
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                className={cn(btn, "md:hidden")}
-                disabled={pending}
-                aria-label={`Move ${row.title} to ${formatDayShort(shiftDayKey(day, 1))}`}
-                onClick={() => act(shiftDayKey(day, 1))}
-              >
-                Day after
-              </Button>
-            </>
-          )}
           <Button
             type="button"
             size="sm"
