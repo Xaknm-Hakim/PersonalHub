@@ -109,3 +109,39 @@ The approved artifact rendered locally from a static copy with mock data. Compar
 - Done: planned rows carry one primary action with day moves under one Move control; the phone top bar has a labelled search button that opens the existing palette.
 - Intentional deviation, desktop column order: the artifact puts the backlog in a narrower left column. The app keeps Planned and Deadlines on the left and Backlog on the right. The planning reading order (what is committed to this day first, then what could be added) and the current acceptance results depend on it, and moving columns is a layout reorganisation beyond this consolidation.
 - Not matched: the artifact Plan view is a day plan with an inbox column and a day timeline pane; the timeline pane, drag-and-drop, estimates, time blocks and saved views stay deferred.
+
+## Reconciliation to the final stack heads (2026-12-07)
+
+This section supersedes the head references in the earlier acceptance tables.
+
+| Branch                                      | PR  | Final head                                                                                                                 | Base                                        |
+| ------------------------------------------- | --- | -------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------- |
+| claude/project-thread-3wdt4l                | 35  | 159c477 (seeder guard; browser suite 91 of 91 before it)                                                                   | claude/v5-integration                       |
+| claude/project-thread-3wdt4l-planning-notes | 36  | 55e90cb (merges 159c477)                                                                                                   | claude/project-thread-3wdt4l                |
+| claude/project-thread-3wdt4l-visual         | 37  | head of this commit (merges 55e90cb; release gate, CI workflow, manual checklist, Move disclosure, labelled mobile search) | claude/project-thread-3wdt4l-planning-notes |
+
+Changes since the earlier acceptance:
+
+- The seeder guard is on all three branches. It runs only on a loopback database named `personalhub_visual…` or `personalhub_test…`, and its confirmation repeats that name.
+- `scripts/workbench-release-gate.sh` validates the database with `scripts/assert-disposable-database.mjs` before any migration, bootstrap or seed. It checks the port is free, tracks the server by PID, waits for readiness, and stops the server on success, failure and interruption. Refusals were tested: a busy port and a non-disposable database name both exit before any destructive step.
+- `.github/workflows/workbench-release-gate.yml` runs the gate on a disposable PostgreSQL service. It runs on pull requests only when relevant paths change, always runs in full on pushes to `claude/v5-integration`, and never runs on `main`.
+- Planning Desk planned rows show one primary action (Unplan). Day moves sit behind a "Move" disclosure. This changed one browser-suite selector, so the check now opens Move first. No assertion was weakened.
+- The mobile top bar has a labelled "Search or run a command" button that opens the existing palette.
+- Desktop column order is kept on purpose (Planned and Deadlines left, Backlog right). The artifact puts the backlog in a narrow left column, but changing that is a layout reorganisation beyond this consolidation.
+- `docs/workbench-manual-acceptance.md` lists the manual keyboard and screen reader checks. None has been performed.
+
+Final gate results on the final head:
+
+- Workbench browser suite: 91 of 91, through `scripts/workbench-release-gate.sh` on a freshly seeded `personalhub_visual`, production build, flag on.
+- Unit tests: 401 of 401. Typecheck, lint and prettier pass.
+- Integration: 14 files, 130 tests, on a guarded disposable test database.
+- Infrastructure helper tests: 191 pass. MCP adapter: 41 tests, typecheck and production audit pass.
+- Overflow: 0 px on Plan and Today at 390, 768, 1024 and 1440 px.
+
+Open release blockers:
+
+1. Manual screen reader and keyboard acceptance (`docs/workbench-manual-acceptance.md`). Not performed.
+2. Desktop artifact differences that remain by decision: column order (kept), and the artifact's day timeline, estimates, blocks, saved views and drag-and-drop (prototype-only, deferred).
+3. Release gating: the CI workflow runs the gate, but making it a required check on `claude/v5-integration` needs an owner setting in branch protection.
+
+Deferred: drag-and-drop, estimates, time blocks, saved views, calendar read-back, undo for assignment planning, planning for overdue assignment rows.

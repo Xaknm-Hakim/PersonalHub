@@ -1434,6 +1434,11 @@ if (baseURL) {
     async () => {
       const { context, page } = await signIn(baseURL, desktop);
       await page.goto(`${baseURL}/planning?date=${dayKey(1)}`);
+      // Planned rows keep one primary action; the day moves sit behind "Move".
+      await page
+        .getByRole("button", { name: /^Move Sample: draft essay/ })
+        .first()
+        .click();
       await page
         .getByRole("button", {
           name: /Choose another day for Sample: draft essay/
