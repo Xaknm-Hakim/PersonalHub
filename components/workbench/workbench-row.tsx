@@ -1,0 +1,109 @@
+import Link from "next/link";
+import { completeTaskAction } from "@/app/tasks/actions";
+import { MutationForm } from "@/components/mutation-form";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { formatDate, priorityClass } from "@/lib/utils";
+
+export type WorkbenchRowData = {
+  id: string;
+  title: string;
+  priority?: string | null;
+  href: string;
+  /** Planned (start) date. Labelled "Planned", never as a deadline. */
+  planned?: string | null;
+  /** Deadline. Labelled "Deadline". */
+  deadline?: string | null;
+  kind?: string;
+  completableTask?: boolean;
+  overdue?: boolean;
+};
+
+/** Compact row shared by the Today and Inbox workspaces. */
+export function WorkbenchRow({ row }: { row: WorkbenchRowData }) {
+  const meta = [
+    row.kind,
+    row.planned ? `Planned ${formatDate(row.planned)}` : null,
+    row.deadline ? `Deadline ${formatDate(row.deadline)}` : null
+  ].filter(Boolean);
+  return (
+    <li
+      className={`flex items-center gap-2 px-3 py-2 ${row.overdue ? "border-l-2 border-l-destructive" : ""}`}
+    >
+      <div className="min-w-0 flex-1">
+        <Link
+          href={row.href}
+          className="block truncate rounded text-sm font-medium hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          aria-label={`Open ${row.title}`}
+        >
+          {row.title}
+        </Link>
+        {meta.length > 0 && (
+          <p className="truncate text-xs text-muted-foreground">
+            {meta.join(" · ")}
+          </p>
+        )}
+      </div>
+      {row.priority && row.priority !== "medium" && (
+        <Badge className={priorityClass(row.priority)}>{row.priority}</Badge>
+      )}
+      {row.completableTask && (
+        <MutationForm action={completeTaskAction} className="shrink-0">
+          <input type="hidden" name="id" value={row.id} />
+          <Button
+            type="submit"
+            size="sm"
+            variant="outline"
+            aria-label={`Complete ${row.title}`}
+          >
+            Complete
+          </Button>
+        </MutationForm>
+      )}
+    </li>
+  );
+}
+
+export function WorkbenchSection({
+  id,
+  title,
+  hint,
+  note,
+  empty,
+  rows
+}: {
+  id: string;
+  title: string;
+  hint?: string;
+  note?: string;
+  empty: string;
+  rows: WorkbenchRowData[];
+}) {
+  return (
+    <section aria-labelledby={id} className="min-w-0">
+      <h2 id={id} className="font-display text-lg font-medium">
+        {title}
+        {rows.length > 0 && (
+          <span className="ml-2 text-sm font-normal text-muted-foreground">
+            {rows.length}
+          </span>
+        )}
+      </h2>
+      {hint && <p className="mb-2 text-xs text-muted-foreground">{hint}</p>}
+      {note && rows.length > 0 && (
+        <p className="mb-2 text-xs text-muted-foreground">{note}</p>
+      )}
+      {rows.length > 0 ? (
+        <ul className="divide-y rounded-xl border bg-card">
+          {rows.map((row) => (
+            <WorkbenchRow key={`${row.kind ?? ""}${row.id}`} row={row} />
+          ))}
+        </ul>
+      ) : (
+        <p className="rounded-xl border border-dashed bg-muted/30 px-4 py-3 text-sm text-muted-foreground">
+          {empty}
+        </p>
+      )}
+    </section>
+  );
+}

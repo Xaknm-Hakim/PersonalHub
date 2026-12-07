@@ -2,7 +2,7 @@ import { captureHref, isActiveRoute } from "@/lib/navigation";
 
 /**
  * Navigation model for the v5 Workbench shell. Pure data and functions, with
- * no React, so it can be unit tested. Every href is an existing route; the
+ * no React, so it can be unit tested. Every href is an existing route or a Workbench-owned route (/inbox); the
  * Workbench never invents or moves a route. Icons are named here and mapped to
  * components in the shell.
  */
@@ -31,11 +31,10 @@ export type WorkbenchDestination = {
 export const primaryDestinations: readonly WorkbenchDestination[] = [
   { href: "/", label: "Today", icon: "today", temporary: false },
   {
-    href: "/tasks",
+    href: "/inbox",
     label: "Inbox",
     icon: "inbox",
-    temporary: true,
-    replacedIn: "Phase C"
+    temporary: false
   },
   {
     href: "/timeline",
@@ -70,11 +69,10 @@ export const moreDestinations: readonly WorkbenchDestination[] = [
  */
 export const mobileMoreDestinations: readonly WorkbenchDestination[] = [
   {
-    href: "/tasks",
+    href: "/inbox",
     label: "Inbox",
     icon: "inbox",
-    temporary: true,
-    replacedIn: "Phase C"
+    temporary: false
   },
   {
     href: "/timeline",
