@@ -148,3 +148,33 @@ a {
     background-image: none;
   }
 }
+
+/* v5.0 motion tokens. Inert until a Workbench component uses them. */
+html {
+  --motion-fast: 110ms;
+  --motion-base: 165ms;
+  --motion-slow: 200ms;
+  --motion-enter: 240ms;
+}
+
+/* Motion Off, set per browser from the Settings control. */
+html[data-motion="off"] {
+  --motion-fast: 0ms;
+  --motion-base: 0ms;
+  --motion-slow: 0ms;
+  --motion-enter: 0ms;
+}
+
+/*
+ * Motion System follows the operating-system reduce-motion setting. It applies
+ * from the first render, including before any preference is stored, because
+ * an absent or "system" attribute is not "standard" or "off".
+ */
+@media (prefers-reduced-motion: reduce) {
+  html:not([data-motion="standard"]) {
+    --motion-fast: 0ms;
+    --motion-base: 0ms;
+    --motion-slow: 0ms;
+    --motion-enter: 0ms;
+  }
+}
