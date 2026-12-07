@@ -36,8 +36,15 @@ export async function applyTaskUndo(record: UndoRecord): Promise<UndoOutcome> {
           ? row.completedAt
           : new Date()
         : null;
-    await tx.task.update({
-      where: { id: record.entityId },
+    // The write is conditional on every recorded field still holding its
+    // expected value, so a concurrent change between read and write cannot be
+    // overwritten. Zero updated rows means a conflict.
+    const expected = Object.keys(record.after).reduce<Record<string, unknown>>(
+      (where, field) => ({ ...where, [field]: row[field as keyof typeof row] }),
+      {}
+    );
+    const result = await tx.task.updateMany({
+      where: { id: record.entityId, ...expected },
       data: {
         ...(restore.title !== undefined
           ? { title: restore.title ?? row.title }
@@ -55,6 +62,7 @@ export async function applyTaskUndo(record: UndoRecord): Promise<UndoOutcome> {
         completedAt
       }
     });
+    if (result.count !== 1) return "conflict";
     return "restored";
   });
 }
