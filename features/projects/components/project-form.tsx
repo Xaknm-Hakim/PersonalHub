@@ -13,7 +13,14 @@ import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { priorities, projectStatuses, projectTypes } from "@/lib/constants";
 import { dateInputValue, statusLabel } from "@/lib/utils";
-export function ProjectForm({ project }: { project: Project | null }) {
+export function ProjectForm({
+  project,
+  cancelHref = "/projects"
+}: {
+  project: Project | null;
+  /** Where Cancel returns to; the Workbench passes the list with its filters. */
+  cancelHref?: string;
+}) {
   const [s, a, p] = useActionState(
     project ? updateProjectAction : createProjectAction,
     {} as ProjectFormState
@@ -141,7 +148,7 @@ export function ProjectForm({ project }: { project: Project | null }) {
         </Button>
         {project && (
           <Button asChild variant="outline">
-            <Link href="/projects">Cancel</Link>
+            <Link href={cancelHref}>Cancel</Link>
           </Button>
         )}
       </div>

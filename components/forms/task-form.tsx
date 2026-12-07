@@ -1,10 +1,12 @@
 "use client";
 import Link from "next/link";
 import { useActionState } from "react";
+import { useOptionalWorkbenchUndo } from "@/components/workbench/undo-toast";
 import {
   createTaskAction,
   type FormState,
-  updateTaskAction
+  updateTaskAction,
+  updateTaskWithUndoAction
 } from "@/app/tasks/actions";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -29,16 +31,43 @@ export function TaskForm({
   task,
   projects,
   tags,
-  cancelHref = "/tasks"
+  cancelHref = "/tasks",
+  withUndo = false
 }: {
+  /** Workbench inspector: saves through the undo-aware action and offers undo. */
+  withUndo?: boolean;
   task: Task;
   /** Where Cancel returns to; the tasks page passes its active filters. */
   cancelHref?: string;
   projects: Item[];
   tags: Tag[];
 }) {
+  const undo = useOptionalWorkbenchUndo();
+  const saveAction = task
+    ? withUndo && undo
+      ? updateTaskWithUndoAction
+      : updateTaskAction
+    : createTaskAction;
   const [state, action, pending] = useActionState(
-    task ? updateTaskAction : createTaskAction,
+    async (previous: FormState, form: FormData) => {
+      const ticket = withUndo ? undo?.begin() : undefined;
+      const result = await saveAction(previous, form);
+      const notRestored = result.notRestored ?? [];
+      if (
+        ticket !== undefined &&
+        undo &&
+        result.ok &&
+        (result.undo || notRestored.length > 0)
+      )
+        undo.report(ticket, {
+          title: String(form.get("title") ?? ""),
+          record: result.undo ?? null,
+          // With a record the toast names the operation (Saved, Rescheduled, ...).
+          verb: result.undo ? undefined : "Saved changes to",
+          notRestored
+        });
+      return result;
+    },
     {} as FormState
   );
 
@@ -63,12 +92,30 @@ export function TaskForm({
       {task && <input type="hidden" name="id" value={task.id} />}
       <label className="block text-sm font-medium">
         Title
-        <Input
-          className="mt-1"
-          name="title"
-          required
-          defaultValue={saved("title", task?.title ?? "")}
-        />
+        {withUndo ? (
+          // Inspector titles wrap instead of scrolling inside a one-line field.
+          <textarea
+            className="mt-1 flex min-h-11 w-full rounded-md border border-input bg-background px-3 py-2 text-sm shadow-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            name="title"
+            rows={2}
+            required
+            defaultValue={saved("title", task?.title ?? "")}
+            onKeyDown={(event) => {
+              // A title is one line: Enter submits the form rather than inserting a line break.
+              if (event.key === "Enter") {
+                event.preventDefault();
+                event.currentTarget.form?.requestSubmit();
+              }
+            }}
+          />
+        ) : (
+          <Input
+            className="mt-1"
+            name="title"
+            required
+            defaultValue={saved("title", task?.title ?? "")}
+          />
+        )}
         {error("title")}
       </label>
       <details open={!!task} className="rounded-md border p-3">

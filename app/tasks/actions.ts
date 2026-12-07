@@ -12,7 +12,9 @@ import {
   completeTaskWithUndo,
   createTask,
   deleteTask,
-  updateTask
+  reopenTaskWithUndo,
+  updateTask,
+  updateTaskWithUndo
 } from "@/features/tasks/service";
 import { applyTaskUndo, type UndoOutcome } from "@/features/tasks/undo";
 import { parseUndoRecord, type UndoRecord } from "@/lib/undo";
@@ -22,6 +24,10 @@ export type FormState = {
   fields?: Record<string, string>;
   resultId?: string;
   values?: Record<string, string | string[]>;
+  /** Set by the Workbench editor when the edit changed an undoable field. */
+  undo?: UndoRecord | null;
+  /** Changed fields that undo does not restore, such as description, project and tags. */
+  notRestored?: string[];
 };
 const value = (form: FormData, name: string) => String(form.get(name) ?? "");
 const taskValues = (form: FormData) =>
@@ -92,6 +98,28 @@ export async function updateTaskAction(
     return failure(error, form);
   }
 }
+/** Workbench inspector save: the same validation as updateTaskAction, plus an undo record. */
+export async function updateTaskWithUndoAction(
+  _previous: FormState,
+  form: FormData
+): Promise<FormState> {
+  await requireOwnerAction();
+  try {
+    const result = await updateTaskWithUndo(
+      value(form, "id"),
+      taskValues(form)
+    );
+    if (!result) return { message: "This task no longer exists." };
+    revalidateWorkspace();
+    return {
+      ...mutationSuccess("Task saved."),
+      undo: result.undo,
+      notRestored: result.notRestored
+    };
+  } catch (error) {
+    return failure(error, form);
+  }
+}
 export async function completeTaskAction(
   form: FormData
 ): Promise<MutationResult> {
@@ -130,9 +158,26 @@ export async function completeTaskWithUndoAction(
   }
 }
 
+/** Reopens a done or cancelled task from the Workbench and returns its undo record. */
+export async function reopenTaskWithUndoAction(
+  form: FormData
+): Promise<CompleteTaskResult> {
+  await requireOwnerAction();
+  try {
+    const result = await reopenTaskWithUndo(value(form, "id"));
+    if (!result) return { ok: false, message: "This task no longer exists." };
+    revalidateWorkspace();
+    return { ok: true, resultId: randomUUID(), undo: result.undo };
+  } catch {
+    return {
+      ok: false,
+      message: "Could not reopen this task. Please try again."
+    };
+  }
+}
+
 const undoMessages: Record<Exclude<UndoOutcome, "restored">, string> = {
-  conflict:
-    "This task changed after it was completed, so the undo was not applied.",
+  conflict: "This task changed after that action, so the undo was not applied.",
   invalid:
     "Undoing this would leave the task with a start date after its deadline, so it was not applied.",
   missing: "This task no longer exists."
@@ -154,7 +199,7 @@ export async function undoTaskAction(record: unknown): Promise<MutationResult> {
     const outcome = await applyTaskUndo(parsed);
     if (outcome === "restored") {
       revalidateWorkspace();
-      return mutationSuccess("Completion undone.");
+      return mutationSuccess("Change undone.");
     }
     return { ok: false, message: undoMessages[outcome] };
   } catch {

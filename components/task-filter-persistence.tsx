@@ -20,6 +20,7 @@ export function TaskFilterPersistence({
   explicit,
   reset,
   edit,
+  create,
   due
 }: {
   /** Canonical filter query from the server for the current URL. */
@@ -29,6 +30,7 @@ export function TaskFilterPersistence({
   /** Whether the URL asked to clear saved filters. */
   reset: boolean;
   edit?: string;
+  create?: boolean;
   /** Valid YYYY-MM-DD from the calendar's add-task link; kept through a restore. */
   due?: string;
 }) {
@@ -40,6 +42,7 @@ export function TaskFilterPersistence({
         explicit,
         reset,
         edit,
+        create,
         due,
         hash: window.location.hash
       },
@@ -47,6 +50,6 @@ export function TaskFilterPersistence({
       (href) => router.replace(href, { scroll: false }),
       memory
     );
-  }, [query, explicit, reset, edit, due, router]);
+  }, [query, explicit, reset, edit, create, due, router]);
   return null;
 }

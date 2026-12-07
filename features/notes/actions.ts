@@ -1,8 +1,10 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { redirect } from "next/navigation";
 import { ValidationError } from "@/lib/domain/dates";
 import { mutationSuccess, type MutationResult } from "@/lib/mutations";
+import { safeWorkspaceReturn } from "@/lib/workbench-inspector";
 import { requireOwnerAction } from "@/lib/auth/web-session";
 import {
   createNote,
@@ -71,4 +73,17 @@ export async function deleteNoteAction(f: FormData): Promise<MutationResult> {
       message: "Could not delete this note. Please try again."
     };
   }
+}
+
+/**
+ * Deletes from the Workbench inspector. On success the server redirects back to
+ * the list the inspector was opened from, so the removed item's ?edit= never
+ * re-renders. Deletion is permanent and confirmed in the browser first.
+ */
+export async function deleteNoteFromInspectorAction(
+  form: FormData
+): Promise<MutationResult> {
+  const result = await deleteNoteAction(form);
+  if (!result.ok) return result;
+  redirect(safeWorkspaceReturn(String(form.get("returnTo") ?? ""), "/notes"));
 }

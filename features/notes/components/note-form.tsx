@@ -20,8 +20,11 @@ export function NoteForm({
   tasks,
   assignments,
   projects,
-  tags
+  tags,
+  cancelHref = "/notes"
 }: {
+  /** Where Cancel returns to; the Workbench passes the list with its filters. */
+  cancelHref?: string;
   note: NoteWithTags | null;
   tasks: Item[];
   assignments: Assignment[];
@@ -129,7 +132,7 @@ export function NoteForm({
         </Button>
         {note && (
           <Button asChild variant="outline">
-            <Link href="/notes">Cancel</Link>
+            <Link href={cancelHref}>Cancel</Link>
           </Button>
         )}
       </div>

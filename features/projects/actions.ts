@@ -1,8 +1,10 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { redirect } from "next/navigation";
 import { ValidationError } from "@/lib/domain/dates";
 import { mutationSuccess, type MutationResult } from "@/lib/mutations";
+import { safeWorkspaceReturn } from "@/lib/workbench-inspector";
 import { requireOwnerAction } from "@/lib/auth/web-session";
 import {
   createProject,
@@ -83,4 +85,19 @@ export async function deleteProjectAction(
       message: "Could not delete this project. Please try again."
     };
   }
+}
+
+/**
+ * Deletes from the Workbench inspector. On success the server redirects back to
+ * the list the inspector was opened from, so the removed item's ?edit= never
+ * re-renders. Deletion is permanent and confirmed in the browser first.
+ */
+export async function deleteProjectFromInspectorAction(
+  form: FormData
+): Promise<MutationResult> {
+  const result = await deleteProjectAction(form);
+  if (!result.ok) return result;
+  redirect(
+    safeWorkspaceReturn(String(form.get("returnTo") ?? ""), "/projects")
+  );
 }

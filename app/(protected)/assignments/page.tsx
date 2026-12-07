@@ -22,7 +22,7 @@ import {
 } from "@/lib/constants";
 import { isClosed } from "@/lib/domain/status";
 import { workbenchEnabled } from "@/lib/workbench";
-import { WorkbenchAssignmentList } from "@/components/workbench/workbench-assignment-list";
+import { WorkbenchAssignments } from "@/components/workbench/assignments-workspace";
 import {
   formatDate,
   isBeforeToday,
@@ -39,9 +39,11 @@ export default async function AssignmentsPage({
     status?: string;
     priority?: string;
     edit?: string;
+    new?: string;
   }>;
 }) {
   const params = await searchParams;
+  if (workbenchEnabled()) return <WorkbenchAssignments params={params} />;
   const courses = await assignmentCourses();
   const [assignments, editing, tags] = await Promise.all([
     findAssignments(params),
@@ -116,11 +118,6 @@ export default async function AssignmentsPage({
             <EmptyState
               title="No assignments found"
               message="Create an assignment or clear your filters."
-            />
-          ) : workbenchEnabled() ? (
-            <WorkbenchAssignmentList
-              assignments={assignments}
-              editingId={editing?.id}
             />
           ) : (
             <div className="space-y-3">
