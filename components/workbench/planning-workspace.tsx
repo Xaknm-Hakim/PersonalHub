@@ -38,9 +38,14 @@ export async function PlanningWorkspace({ params }: { params: Params }) {
   const weekDays = Array.from({ length: 7 }, (_, i) =>
     shiftDayKey(weekStart, i)
   );
+  const backlogPage = Math.max(
+    1,
+    Number.parseInt(one(params.backlog), 10) || 1
+  );
   const data = await planningDeskData(day, today, weekDays, {
     q: q || undefined,
-    priority: priority || undefined
+    priority: priority || undefined,
+    backlogPage
   });
   const base = "/planning";
   const context = {
@@ -68,6 +73,21 @@ export async function PlanningWorkspace({ params }: { params: Params }) {
           strip={data.strip.map((s) => ({ ...s, href: withDay(s.day) }))}
           backlog={view(data.backlog)}
           backlogTotal={data.backlogTotal}
+          backlogOffset={(data.backlogPage - 1) * data.backlogPageSize}
+          backlogShown={data.backlogShown}
+          backlogPageSize={data.backlogPageSize}
+          backlogNextHref={
+            data.backlogPage * data.backlogPageSize < data.backlogTotal
+              ? patchHref(base, context, { backlog: String(backlogPage + 1) })
+              : undefined
+          }
+          backlogPrevHref={
+            backlogPage > 1
+              ? patchHref(base, context, {
+                  backlog: backlogPage === 2 ? null : String(backlogPage - 1)
+                })
+              : undefined
+          }
           planned={view(data.planned)}
           deadlines={view(data.deadlines)}
           commitments={data.commitments.map((c) => ({
