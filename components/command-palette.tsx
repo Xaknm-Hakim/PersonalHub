@@ -565,7 +565,7 @@ export function CommandPalette({
             role="listbox"
             aria-label="Commands"
             aria-busy={searching}
-            className="mt-3 max-h-80 space-y-1 overflow-y-auto"
+            className="mt-3 max-h-[min(60vh,28rem)] space-y-1 overflow-y-auto"
           >
             {items.length === 0 ? (
               <li
@@ -723,10 +723,14 @@ export function CommandPalette({
             </div>
           ) : null}
           <p className="mt-2 text-xs text-muted-foreground">
-            {shortcutLabel} opens this list.{" "}
-            {workbench
-              ? "Up and Down choose, Right reaches a task's actions, Enter runs, Escape closes. "
-              : ""}
+            {/* Keyboard hints apply only where a keyboard is likely; touch gets a plain instruction. */}
+            <span className="hidden md:inline">
+              {shortcutLabel} opens this list.{" "}
+              {workbench
+                ? "Up and Down choose, Right reaches a task's actions, Enter runs, Escape closes. "
+                : ""}
+            </span>
+            <span className="md:hidden">Tap a result to run it. </span>
             Single-key shortcuts are {singleKeyOn ? "on" : "off"}; they never
             work while typing.
           </p>
