@@ -165,9 +165,13 @@ html[data-motion="off"] {
   --motion-enter: 0ms;
 }
 
-/* Motion System follows the operating-system reduce-motion setting. */
+/*
+ * Motion System follows the operating-system reduce-motion setting. It applies
+ * from the first render, including before any preference is stored, because
+ * an absent or "system" attribute is not "standard" or "off".
+ */
 @media (prefers-reduced-motion: reduce) {
-  html[data-motion="system"] {
+  html:not([data-motion="standard"]) {
     --motion-fast: 0ms;
     --motion-base: 0ms;
     --motion-slow: 0ms;

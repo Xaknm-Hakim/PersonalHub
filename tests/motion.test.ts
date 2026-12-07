@@ -38,9 +38,9 @@ describe("motion tokens", () => {
     );
   });
 
-  it("zeroes every token under reduce-motion for Motion System", () => {
+  it("zeroes every token under reduce-motion when no preference is stored", () => {
     expect(css).toMatch(
-      /@media \(prefers-reduced-motion: reduce\)\s*\{\s*html\[data-motion="system"\]\s*\{[^}]*--motion-slow:\s*0ms/
+      /@media \(prefers-reduced-motion: reduce\)\s*\{\s*html:not\(\[data-motion="standard"\]\)\s*\{[^}]*--motion-slow:\s*0ms/
     );
   });
 });
