@@ -4,7 +4,7 @@ import { revalidateWorkspace } from "@/lib/revalidation";
 import { redirect } from "next/navigation";
 import { ValidationError } from "@/lib/domain/dates";
 import { mutationSuccess, type MutationResult } from "@/lib/mutations";
-import { safeWorkspaceReturn } from "@/lib/workbench-inspector";
+import { safeInspectorReturn } from "@/lib/workbench-inspector";
 import { requireOwnerAction } from "@/lib/auth/web-session";
 import {
   completeAssignment,
@@ -110,6 +110,6 @@ export async function deleteAssignmentFromInspectorAction(
   const result = await deleteAssignmentAction(form);
   if (!result.ok) return result;
   redirect(
-    safeWorkspaceReturn(String(form.get("returnTo") ?? ""), "/assignments")
+    safeInspectorReturn(String(form.get("returnTo") ?? ""), "/assignments")
   );
 }

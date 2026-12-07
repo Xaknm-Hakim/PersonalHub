@@ -77,6 +77,8 @@ export function buildTodaySections(input: {
   today: readonly PlanningItem[];
   overdue: readonly PlanningItem[];
   comingSoon: readonly PlanningItem[];
+  /** Open tasks planned within the upcoming window, including those with no deadline. */
+  upcomingPlanned?: readonly TodayTaskRow[];
 }): TodaySections {
   const seen = new Set<string>();
   const take = (row: TodayRow) => {
@@ -104,7 +106,25 @@ export function buildTodaySections(input: {
   ];
   const dueProjects = keep(input.today, ["project"]);
   const overdue = keep(input.overdue, ["task", "project"]);
-  const upcoming = keep(input.comingSoon, ["task", "assignment", "project"]);
+  const deadlineUpcoming = keep(input.comingSoon, [
+    "task",
+    "assignment",
+    "project"
+  ]);
+  // Start-date-only tasks have no deadline, so the deadline query misses them.
+  // A task that is also due in the window is already listed once above.
+  const plannedUpcoming = (input.upcomingPlanned ?? [])
+    .map(fromTask)
+    .filter(take);
+  // Each row sorts by the day it first needs attention: its deadline when the
+  // deadline is in the window, otherwise its planned day.
+  const when = (row: TodayRow) =>
+    plannedUpcoming.includes(row)
+      ? (row.planned ?? "")
+      : (row.deadline ?? row.planned ?? "");
+  const upcoming = [...deadlineUpcoming, ...plannedUpcoming].sort(
+    (a, b) => when(a).localeCompare(when(b)) || a.title.localeCompare(b.title)
+  );
   return {
     planned,
     due: [...dueTasks, ...dueProjects],

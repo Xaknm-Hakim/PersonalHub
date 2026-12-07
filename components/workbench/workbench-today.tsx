@@ -3,6 +3,7 @@ import { QuickCapture } from "@/components/quick-capture";
 import { ListSection } from "@/components/list-section";
 import { PageHeader } from "@/components/page-header";
 import { Badge } from "@/components/ui/badge";
+import { InspectorLayout } from "@/components/workbench/inspector-layout";
 import { ReopenTaskButton } from "@/components/workbench/reopen-task-button";
 import {
   WorkbenchSection,
@@ -12,19 +13,31 @@ import {
   dashboardData,
   STALE_PROJECT_AGE_DAYS
 } from "@/features/dashboard/service";
-import { todayTaskRows } from "@/features/planning/inbox-query";
+import {
+  todayTaskRows,
+  upcomingPlannedRows
+} from "@/features/planning/inbox-query";
 import {
   buildTodaySections,
   type TodayRow
 } from "@/features/planning/today-sections";
 import { formatDate, priorityClass, statusLabel } from "@/lib/utils";
+import { inspectHref } from "@/lib/workbench-context";
+import type { RawParams } from "@/lib/workbench-inspector";
 
 const label = { task: "Task", assignment: "Assignment", project: "Project" };
-const toRow = (r: TodayRow, overdue = false): WorkbenchRowData => ({
+/** Project target and completion items carry a suffix after the project id. */
+const recordId = (id: string) => id.split(":")[0];
+const toRow = (
+  r: TodayRow,
+  open: (id: string) => string,
+  overdue = false
+): WorkbenchRowData => ({
   id: r.id,
+  inspectId: recordId(r.id),
   title: r.title,
   priority: r.priority,
-  href: r.href,
+  href: open(recordId(r.id)),
   planned: r.planned,
   deadline: r.deadline,
   kind: label[r.entity],
@@ -34,17 +47,27 @@ const toRow = (r: TodayRow, overdue = false): WorkbenchRowData => ({
 });
 
 /** The v5 Workbench Today workspace. Rendered only when the Workbench flag is on. */
-export async function WorkbenchToday() {
+export async function WorkbenchToday({
+  params = {}
+}: {
+  /** Page search parameters. `?edit=<id>` opens that item in the inspector in place. */
+  params?: RawParams;
+}) {
   const dashboard = await dashboardData();
-  const todayRows = await todayTaskRows(dashboard.todayDate);
+  const [todayRows, upcomingPlanned] = await Promise.all([
+    todayTaskRows(dashboard.todayDate),
+    upcomingPlannedRows(dashboard.todayDate)
+  ]);
   const s = buildTodaySections({
     todayRows,
     today: dashboard.today,
     overdue: dashboard.overdue,
-    comingSoon: dashboard.comingSoon
+    comingSoon: dashboard.comingSoon,
+    upcomingPlanned
   });
+  const open = (id: string) => inspectHref("/", params, id);
   return (
-    <>
+    <InspectorLayout base="/" params={params}>
       <PageHeader
         title="Today"
         description={`${formatDate(dashboard.todayDate)}. Planned work, deadlines and what needs attention.`}
@@ -58,21 +81,21 @@ export async function WorkbenchToday() {
           title="Planned work"
           hint="Tasks you plan to work on today (start date)."
           empty="Nothing planned for today."
-          rows={s.planned.map((r) => toRow(r))}
+          rows={s.planned.map((r) => toRow(r, open))}
         />
         <WorkbenchSection
           id="today-due"
           title="Due today"
           hint="Deadlines that fall today."
           empty="Nothing due today."
-          rows={s.due.map((r) => toRow(r))}
+          rows={s.due.map((r) => toRow(r, open))}
         />
         <WorkbenchSection
           id="today-overdue"
           title="Overdue"
           note="Planning an overdue task for a later day needs its deadline reviewed first."
           empty="Nothing overdue."
-          rows={s.overdue.map((r) => toRow(r, true))}
+          rows={s.overdue.map((r) => toRow(r, open, true))}
         />
         <WorkbenchSection
           id="today-assignments"
@@ -80,7 +103,7 @@ export async function WorkbenchToday() {
           hint="Due today or overdue."
           empty="No assignments due or overdue."
           rows={s.assignments.map((r) =>
-            toRow(r, r.deadline! < dashboard.todayDate)
+            toRow(r, open, r.deadline! < dashboard.todayDate)
           )}
         />
         <WorkbenchSection
@@ -88,7 +111,7 @@ export async function WorkbenchToday() {
           title="Upcoming"
           hint="The next seven days."
           empty="No open dates in the next seven days."
-          rows={s.upcoming.map((r) => toRow(r))}
+          rows={s.upcoming.map((r) => toRow(r, open))}
         />
         <section aria-labelledby="today-completed" className="min-w-0">
           <h2 id="today-completed" className="font-display text-lg font-medium">
@@ -106,7 +129,9 @@ export async function WorkbenchToday() {
                 >
                   <div className="min-w-0 flex-1 basis-56">
                     <Link
-                      href={entry.href}
+                      href={open(entry.id)}
+                      scroll={false}
+                      data-inspector-link={entry.id}
                       className="block break-words rounded text-sm font-medium hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     >
                       {entry.title}
@@ -139,6 +164,7 @@ export async function WorkbenchToday() {
             <ProjectLine
               key={p.id}
               project={p}
+              href={open(p.id)}
               detail="No next action or open linked task."
             />
           ))}
@@ -153,6 +179,7 @@ export async function WorkbenchToday() {
             <ProjectLine
               key={p.id}
               project={p}
+              href={open(p.id)}
               detail={`Updated ${formatDate(p.updatedAt)}`}
             />
           ))}
@@ -181,20 +208,24 @@ export async function WorkbenchToday() {
         Stale means no update for {STALE_PROJECT_AGE_DAYS} days; paused projects
         are always shown.
       </p>
-    </>
+    </InspectorLayout>
   );
 }
 
 function ProjectLine({
   project,
+  href,
   detail
 }: {
+  href: string;
   project: { id: string; title: string; status: string; priority: string };
   detail: string;
 }) {
   return (
     <Link
-      href={`/projects?edit=${project.id}`}
+      href={href}
+      scroll={false}
+      data-inspector-link={project.id}
       className="flex items-center justify-between gap-2 px-3 py-2 hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
     >
       <div className="min-w-0">

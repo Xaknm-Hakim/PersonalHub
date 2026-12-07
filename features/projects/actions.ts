@@ -4,7 +4,7 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { ValidationError } from "@/lib/domain/dates";
 import { mutationSuccess, type MutationResult } from "@/lib/mutations";
-import { safeWorkspaceReturn } from "@/lib/workbench-inspector";
+import { safeInspectorReturn } from "@/lib/workbench-inspector";
 import { requireOwnerAction } from "@/lib/auth/web-session";
 import {
   createProject,
@@ -98,6 +98,6 @@ export async function deleteProjectFromInspectorAction(
   const result = await deleteProjectAction(form);
   if (!result.ok) return result;
   redirect(
-    safeWorkspaceReturn(String(form.get("returnTo") ?? ""), "/projects")
+    safeInspectorReturn(String(form.get("returnTo") ?? ""), "/projects")
   );
 }

@@ -26,25 +26,23 @@ describe("workbench navigation model", () => {
     expect(primaryDestinations.map((d) => [d.label, d.href])).toEqual([
       ["Today", "/"],
       ["Inbox", "/inbox"],
-      ["Plan", "/timeline"],
+      ["Plan", "/planning"],
       ["Projects", "/projects"],
       ["Notes", "/notes"],
       ["Calendar", "/calendar"]
     ]);
   });
 
-  it("flags only Plan as temporary", () => {
+  it("marks no destination as a temporary view once Plan has its own workspace", () => {
     const temporary = [
       ...primaryDestinations,
       ...mobileMoreDestinations,
       ...moreDestinations
-    ]
-      .filter((d) => d.temporary)
-      .map((d) => d.label);
-    expect([...new Set(temporary)]).toEqual(["Plan"]);
+    ].filter((d) => d.temporary);
+    expect(temporary).toEqual([]);
   });
 
-  it("keeps Timeline reachable on desktop and on mobile while Plan is temporary", () => {
+  it("keeps Timeline reachable on desktop and on mobile beside the dedicated Plan workspace", () => {
     expect(labels(moreDestinations)).toContain("Timeline");
     expect(labels(mobileMoreDestinations)).toContain("Timeline");
   });
@@ -88,8 +86,8 @@ describe("workbench navigation model", () => {
       expect(covered.has(item.href), item.href).toBe(true);
   });
 
-  it("links only to existing routes, plus the Workbench-owned /inbox route", () => {
-    const workbenchOwned = new Set(["/inbox"]);
+  it("links only to existing routes, plus the Workbench-owned /inbox and /planning routes", () => {
+    const workbenchOwned = new Set(["/inbox", "/planning"]);
     for (const d of [
       ...primaryDestinations,
       ...moreDestinations,
@@ -126,7 +124,8 @@ describe("workbench navigation model", () => {
   it("marks exactly one rail item current; /tasks is no longer mapped to Inbox", () => {
     expect(currentLabel("/inbox", primaryDestinations)).toBe("Inbox");
     expect(currentLabel("/tasks", primaryDestinations)).toBeNull();
-    expect(currentLabel("/timeline", primaryDestinations)).toBe("Plan");
+    expect(currentLabel("/planning", primaryDestinations)).toBe("Plan");
+    expect(currentLabel("/timeline", primaryDestinations)).toBeNull();
     expect(currentLabel("/notes/1", primaryDestinations)).toBe("Notes");
     expect(currentLabel("/settings", primaryDestinations)).toBeNull();
   });
@@ -139,8 +138,11 @@ describe("workbench navigation model", () => {
     expect(currentLabel("/settings", moreDestinations)).toBe("Settings");
   });
 
-  it("marks one mobile More item for the Plan and Timeline route, not both", () => {
-    expect(currentLabel("/timeline", mobileMoreDestinations)).toBe("Plan");
+  it("marks Plan and Timeline separately now that they are different routes", () => {
+    expect(currentLabel("/planning", mobileMoreDestinations)).toBe("Plan");
+    expect(currentLabel("/timeline", mobileMoreDestinations)).toBe("Timeline");
+    expect(railOwnsPage("/timeline")).toBe(false);
+    expect(currentLabel("/timeline", moreDestinations)).toBe("Timeline");
     expect(currentLabel("/inbox", mobileMoreDestinations)).toBe("Inbox");
   });
 
@@ -148,6 +150,7 @@ describe("workbench navigation model", () => {
     expect(mobileMoreOwnsPage("/tasks")).toBe(false);
     expect(mobileMoreOwnsPage("/inbox")).toBe(true);
     expect(mobileMoreOwnsPage("/timeline")).toBe(true);
+    expect(mobileMoreOwnsPage("/planning")).toBe(true);
     expect(mobileMoreOwnsPage("/")).toBe(false);
     expect(mobileMoreOwnsPage("/settings")).toBe(true);
   });

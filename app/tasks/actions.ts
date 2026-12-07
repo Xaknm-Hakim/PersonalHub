@@ -17,6 +17,7 @@ import {
   updateTaskWithUndo
 } from "@/features/tasks/service";
 import { applyTaskUndo, type UndoOutcome } from "@/features/tasks/undo";
+import { safeInspectorReturn } from "@/lib/workbench-inspector";
 import { parseUndoRecord, type UndoRecord } from "@/lib/undo";
 export type FormState = {
   ok?: boolean;
@@ -224,9 +225,9 @@ export async function deleteTaskAction(
   }
 }
 
-/** Only a path on the Tasks page, so a return link can never leave the app. */
+/** Only a path inside a Workbench workspace, so a return link can never leave the app. */
 function safeTasksReturn(value: string | null): string {
-  return value && /^\/tasks(\?[^#\s]*)?$/.test(value) ? value : "/tasks";
+  return safeInspectorReturn(value, "/tasks");
 }
 
 /**

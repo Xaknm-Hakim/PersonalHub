@@ -4,7 +4,7 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { ValidationError } from "@/lib/domain/dates";
 import { mutationSuccess, type MutationResult } from "@/lib/mutations";
-import { safeWorkspaceReturn } from "@/lib/workbench-inspector";
+import { safeInspectorReturn } from "@/lib/workbench-inspector";
 import { requireOwnerAction } from "@/lib/auth/web-session";
 import {
   createNote,
@@ -85,5 +85,5 @@ export async function deleteNoteFromInspectorAction(
 ): Promise<MutationResult> {
   const result = await deleteNoteAction(form);
   if (!result.ok) return result;
-  redirect(safeWorkspaceReturn(String(form.get("returnTo") ?? ""), "/notes"));
+  redirect(safeInspectorReturn(String(form.get("returnTo") ?? ""), "/notes"));
 }
