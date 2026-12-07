@@ -22,7 +22,10 @@ import {
 } from "lucide-react";
 import { logoutAction } from "@/app/login/actions";
 import { CommandPalette, PaletteTrigger } from "@/components/command-palette";
-import { openSectionEvent } from "@/components/mobile-sections";
+import {
+  CaptureOverlay,
+  requestCapture
+} from "@/components/workbench/capture-overlay";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { Button } from "@/components/ui/button";
 import { readPreference, writePreference } from "@/lib/browser-storage";
@@ -31,7 +34,8 @@ import {
   parseMotionPreference,
   type MotionPreference
 } from "@/lib/motion";
-import { captureHref } from "@/lib/navigation";
+import { trapTab } from "@/lib/focus-trap";
+import { layerIds, layers } from "@/lib/layer-stack";
 import {
   currentItemIndex,
   mobileMoreDestinations,
@@ -206,6 +210,10 @@ function MoreDialog({
     <dialog
       ref={dialogRef}
       aria-labelledby="workbench-more-title"
+      onKeyDown={(event) => trapTab(event.nativeEvent, event.currentTarget)}
+      onCancel={(event) => {
+        if (!layers.ownsEscape(layerIds.more)) event.preventDefault();
+      }}
       onClick={(event) => {
         if (event.target === event.currentTarget) onClose();
       }}
@@ -305,6 +313,7 @@ export function WorkbenchShell({
 
   const openMore = () => {
     triggerRef.current = document.activeElement as HTMLElement | null;
+    layers.push(layerIds.more);
     dialogRef.current?.showModal();
   };
   const closeMore = () => dialogRef.current?.close();
@@ -315,6 +324,7 @@ export function WorkbenchShell({
     const dialog = dialogRef.current;
     if (!dialog) return;
     const restoreFocus = () => {
+      layers.remove(layerIds.more);
       const trigger = triggerRef.current;
       triggerRef.current = null;
       if (trigger && document.contains(trigger)) trigger.focus();
@@ -323,195 +333,195 @@ export function WorkbenchShell({
     return () => dialog.removeEventListener("close", restoreFocus);
   }, []);
 
-  const onCapture = (event: React.MouseEvent) => {
-    if (pathname !== "/tasks") return;
-    event.preventDefault();
-    window.dispatchEvent(
-      new CustomEvent(openSectionEvent, { detail: "capture" })
-    );
-  };
-
   return (
-    <div className="min-h-screen lg:grid lg:grid-cols-[72px_minmax(0,1fr)]">
-      <a
-        href="#main"
-        className="sr-only z-50 rounded-md bg-card px-3 py-2 text-sm font-medium shadow focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:outline-none focus:ring-2 focus:ring-ring"
-      >
-        Skip to content
-      </a>
-
-      <aside
-        aria-label="Workbench"
-        className="hidden border-r bg-card lg:sticky lg:top-0 lg:flex lg:h-screen lg:flex-col lg:items-center lg:gap-1 lg:overflow-y-auto lg:py-3"
-      >
-        <Link
-          href="/"
-          aria-label="PersonalHub home"
-          className={cn(
-            "mb-2 flex h-10 w-10 items-center justify-center rounded-lg bg-primary font-display text-sm font-medium text-primary-foreground",
-            focusRing
-          )}
+    <WorkbenchUndoProvider>
+      <div className="min-h-screen lg:grid lg:grid-cols-[72px_minmax(0,1fr)]">
+        <a
+          href="#main"
+          className="sr-only z-50 rounded-md bg-card px-3 py-2 text-sm font-medium shadow focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:outline-none focus:ring-2 focus:ring-ring"
         >
-          PH
-        </Link>
-        <nav aria-label="Primary" className="flex flex-col items-center gap-1">
-          {primaryDestinations.map((item) => (
-            <RailLink
-              key={`${item.href}-${item.label}`}
-              item={item}
-              active={currentPrimary === item}
-            />
-          ))}
-        </nav>
-        <div className="mt-auto flex flex-col items-center gap-1">
-          <ThemeToggle />
-          <form action={logoutAction}>
-            <Button
-              variant="ghost"
-              size="icon"
-              aria-label="Sign out"
-              title="Sign out"
-            >
-              <LogOut className="h-4 w-4" aria-hidden="true" />
-            </Button>
-          </form>
-          <button
-            type="button"
-            onClick={openMore}
-            aria-haspopup="dialog"
-            aria-current={desktopMoreActive ? "true" : undefined}
+          Skip to content
+        </a>
+
+        <aside
+          aria-label="Workbench"
+          className="hidden border-r bg-card lg:sticky lg:top-0 lg:flex lg:h-screen lg:flex-col lg:items-center lg:gap-1 lg:overflow-y-auto lg:py-3"
+        >
+          <Link
+            href="/"
+            aria-label="PersonalHub home"
             className={cn(
-              "flex min-h-12 w-14 flex-col items-center justify-center gap-0.5 rounded-lg px-1 text-[11px] font-medium",
-              focusRing,
-              desktopMoreActive
-                ? "bg-accent text-accent-foreground"
-                : "text-muted-foreground hover:bg-muted hover:text-foreground"
+              "mb-2 flex h-10 w-10 items-center justify-center rounded-lg bg-primary font-display text-sm font-medium text-primary-foreground",
+              focusRing
             )}
           >
-            <MoreHorizontal className="h-5 w-5" aria-hidden="true" />
-            <span>More</span>
-          </button>
-        </div>
-      </aside>
-
-      <div
-        className={cn(
-          "flex min-w-0 flex-col",
-          inspector ? "xl:grid xl:grid-cols-[minmax(0,1fr)_380px]" : ""
-        )}
-      >
-        <div className="min-w-0">
-          <header className="sticky top-0 z-30 flex items-center gap-2 border-b bg-background/95 px-4 py-2 backdrop-blur lg:px-8">
-            <div className="min-w-0 flex-1 lg:max-w-sm">
-              <PaletteTrigger variant="row" className="hidden lg:flex" />
-              <PaletteTrigger variant="icon" className="lg:hidden" />
-            </div>
-            <div className="flex-1" />
-            <Link
-              href={captureHref}
-              onClick={onCapture}
+            PH
+          </Link>
+          <nav
+            aria-label="Primary"
+            className="flex flex-col items-center gap-1"
+          >
+            {primaryDestinations.map((item) => (
+              <RailLink
+                key={`${item.href}-${item.label}`}
+                item={item}
+                active={currentPrimary === item}
+              />
+            ))}
+          </nav>
+          <div className="mt-auto flex flex-col items-center gap-1">
+            <ThemeToggle />
+            <form action={logoutAction}>
+              <Button
+                variant="ghost"
+                size="icon"
+                aria-label="Sign out"
+                title="Sign out"
+              >
+                <LogOut className="h-4 w-4" aria-hidden="true" />
+              </Button>
+            </form>
+            <button
+              type="button"
+              onClick={openMore}
+              aria-haspopup="dialog"
+              aria-current={desktopMoreActive ? "true" : undefined}
               className={cn(
-                "inline-flex min-h-11 items-center gap-2 rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground hover:opacity-90 lg:min-h-9",
-                focusRing
+                "flex min-h-12 w-14 flex-col items-center justify-center gap-0.5 rounded-lg px-1 text-[11px] font-medium",
+                focusRing,
+                desktopMoreActive
+                  ? "bg-accent text-accent-foreground"
+                  : "text-muted-foreground hover:bg-muted hover:text-foreground"
               )}
             >
-              <Plus className="h-4 w-4" aria-hidden="true" />
-              Capture
-            </Link>
-          </header>
-          <main
-            id="main"
-            tabIndex={-1}
-            className="mx-auto w-full min-w-0 max-w-7xl px-5 py-6 pb-28 focus:outline-none lg:px-8 lg:pb-6"
-          >
-            <WorkbenchUndoProvider>{children}</WorkbenchUndoProvider>
-          </main>
-        </div>
-        {inspector ? (
-          <aside
-            aria-label="Inspector"
-            className="hidden min-w-0 border-l bg-card xl:sticky xl:top-0 xl:block xl:h-screen xl:overflow-y-auto"
-          >
-            {inspector}
-          </aside>
-        ) : null}
-      </div>
+              <MoreHorizontal className="h-5 w-5" aria-hidden="true" />
+              <span>More</span>
+            </button>
+          </div>
+        </aside>
 
-      <nav
-        aria-label="Mobile"
-        className="fixed inset-x-0 bottom-0 z-40 border-t bg-card pb-[env(safe-area-inset-bottom)] lg:hidden"
-      >
-        <ul className="mx-auto grid max-w-md grid-cols-5 items-end px-2">
-          {mobileBar.map((entry) => {
-            if (entry.kind === "capture") {
+        <div
+          className={cn(
+            "flex min-w-0 flex-col",
+            inspector ? "xl:grid xl:grid-cols-[minmax(0,1fr)_380px]" : ""
+          )}
+        >
+          <div className="min-w-0">
+            <header className="sticky top-0 z-30 flex items-center gap-2 border-b bg-background/95 px-4 py-2 backdrop-blur lg:px-8">
+              <div className="min-w-0 flex-1 lg:max-w-sm">
+                <PaletteTrigger variant="row" className="hidden lg:flex" />
+                <PaletteTrigger variant="icon" className="lg:hidden" />
+              </div>
+              <div className="flex-1" />
+              <button
+                type="button"
+                onClick={() => requestCapture()}
+                aria-haspopup="dialog"
+                className={cn(
+                  "hidden min-h-9 items-center gap-2 rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground hover:opacity-90 lg:inline-flex",
+                  focusRing
+                )}
+              >
+                <Plus className="h-4 w-4" aria-hidden="true" />
+                Capture
+              </button>
+            </header>
+            <main
+              id="main"
+              tabIndex={-1}
+              className="mx-auto w-full min-w-0 max-w-7xl px-5 py-6 pb-28 focus:outline-none lg:px-8 lg:pb-6"
+            >
+              {children}
+            </main>
+          </div>
+          {inspector ? (
+            <aside
+              aria-label="Inspector"
+              className="hidden min-w-0 border-l bg-card xl:sticky xl:top-0 xl:block xl:h-screen xl:overflow-y-auto"
+            >
+              {inspector}
+            </aside>
+          ) : null}
+        </div>
+
+        <nav
+          aria-label="Mobile"
+          className="fixed inset-x-0 bottom-0 z-40 border-t bg-card pb-[env(safe-area-inset-bottom)] lg:hidden"
+        >
+          <ul className="mx-auto grid max-w-md grid-cols-5 items-end px-2">
+            {mobileBar.map((entry) => {
+              if (entry.kind === "capture") {
+                return (
+                  <li key="capture" className="flex justify-center">
+                    <button
+                      type="button"
+                      onClick={() => requestCapture()}
+                      aria-haspopup="dialog"
+                      aria-label="Capture a task"
+                      className={cn(
+                        "-mt-5 flex h-14 w-14 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-sm focus-visible:ring-offset-2 focus-visible:ring-offset-background",
+                        focusRing
+                      )}
+                    >
+                      <Plus className="h-6 w-6" aria-hidden="true" />
+                    </button>
+                  </li>
+                );
+              }
+              if (entry.kind === "more") {
+                return (
+                  <li key="more" className="flex">
+                    <button
+                      type="button"
+                      onClick={openMore}
+                      aria-haspopup="dialog"
+                      aria-current={mobileMoreActive ? "true" : undefined}
+                      className={cn(
+                        "flex min-h-14 min-w-14 flex-1 flex-col items-center justify-center gap-0.5 rounded-md px-1 text-xs font-medium",
+                        focusRing,
+                        mobileMoreActive
+                          ? "text-primary"
+                          : "text-muted-foreground hover:text-foreground"
+                      )}
+                    >
+                      <MoreHorizontal className="h-5 w-5" aria-hidden="true" />
+                      <span>{entry.label}</span>
+                    </button>
+                  </li>
+                );
+              }
+              const Icon = icons[entry.icon];
+              const active = entry === currentBarLink;
               return (
-                <li key="capture" className="flex justify-center">
+                <li key={entry.href} className="flex">
                   <Link
                     href={entry.href}
-                    onClick={onCapture}
-                    aria-label="Capture a task"
-                    className={cn(
-                      "-mt-5 flex h-14 w-14 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-sm focus-visible:ring-offset-2 focus-visible:ring-offset-background",
-                      focusRing
-                    )}
-                  >
-                    <Plus className="h-6 w-6" aria-hidden="true" />
-                  </Link>
-                </li>
-              );
-            }
-            if (entry.kind === "more") {
-              return (
-                <li key="more" className="flex">
-                  <button
-                    type="button"
-                    onClick={openMore}
-                    aria-haspopup="dialog"
-                    aria-current={mobileMoreActive ? "true" : undefined}
+                    aria-current={active ? "page" : undefined}
                     className={cn(
                       "flex min-h-14 min-w-14 flex-1 flex-col items-center justify-center gap-0.5 rounded-md px-1 text-xs font-medium",
                       focusRing,
-                      mobileMoreActive
+                      active
                         ? "text-primary"
                         : "text-muted-foreground hover:text-foreground"
                     )}
                   >
-                    <MoreHorizontal className="h-5 w-5" aria-hidden="true" />
+                    <Icon className="h-5 w-5" aria-hidden="true" />
                     <span>{entry.label}</span>
-                  </button>
+                  </Link>
                 </li>
               );
-            }
-            const Icon = icons[entry.icon];
-            const active = entry === currentBarLink;
-            return (
-              <li key={entry.href} className="flex">
-                <Link
-                  href={entry.href}
-                  aria-current={active ? "page" : undefined}
-                  className={cn(
-                    "flex min-h-14 min-w-14 flex-1 flex-col items-center justify-center gap-0.5 rounded-md px-1 text-xs font-medium",
-                    focusRing,
-                    active
-                      ? "text-primary"
-                      : "text-muted-foreground hover:text-foreground"
-                  )}
-                >
-                  <Icon className="h-5 w-5" aria-hidden="true" />
-                  <span>{entry.label}</span>
-                </Link>
-              </li>
-            );
-          })}
-        </ul>
-      </nav>
+            })}
+          </ul>
+        </nav>
 
-      <MoreDialog
-        dialogRef={dialogRef}
-        pathname={pathname}
-        onClose={closeMore}
-      />
-      <CommandPalette />
-    </div>
+        <MoreDialog
+          dialogRef={dialogRef}
+          pathname={pathname}
+          onClose={closeMore}
+        />
+        <CommandPalette workbench />
+        <CaptureOverlay />
+      </div>
+    </WorkbenchUndoProvider>
   );
 }

@@ -4,6 +4,8 @@ import * as React from "react";
 import { useRouter } from "next/navigation";
 import { X } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { isolate } from "@/lib/inert";
+import { layerIds, layers } from "@/lib/layer-stack";
 import { cn } from "@/lib/utils";
 
 /** Matches the Tailwind `xl` breakpoint, where the inspector becomes a side panel. */
@@ -72,6 +74,18 @@ export function Inspector({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectionId, panel]);
 
+  // As a sheet the inspector is a modal layer: it owns Escape while it is the
+  // top layer, and the page behind it is inert so it cannot be reached.
+  React.useEffect(() => {
+    if (panel || !ref.current) return;
+    const release = layers.push(layerIds.inspector);
+    const restore = isolate(ref.current);
+    return () => {
+      release();
+      restore();
+    };
+  }, [panel, selectionId]);
+
   // Return focus to the opener when the inspector goes away.
   React.useEffect(() => {
     const id = selectionId;
@@ -105,6 +119,7 @@ export function Inspector({
       if (event.key === "Escape") {
         // Another open dialog, such as the command palette, owns Escape.
         if (document.querySelector("dialog[open]")) return;
+        if (!panel && !layers.ownsEscape(layerIds.inspector)) return;
         const active = document.activeElement;
         if (
           active &&
@@ -147,6 +162,7 @@ export function Inspector({
       {!panel && (
         <div
           aria-hidden="true"
+          data-layer-exempt
           data-inspector-backdrop
           onClick={close}
           className="fixed inset-0 z-40 bg-black/40 [animation:wb-fade_var(--motion-base)_ease-out]"

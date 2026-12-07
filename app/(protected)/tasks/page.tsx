@@ -92,12 +92,16 @@ export default async function TasksPage({
 
   return (
     <MobileSectionsProvider
-      openOnHash={{ hash: "#quick-title", id: "capture" }}
+      openOnHash={wb ? undefined : { hash: "#quick-title", id: "capture" }}
     >
       <div className="-mt-3 sm:mt-0">
         <PageHeader
           title="Tasks"
-          description="Capture work quickly, then add detail only when it helps."
+          description={
+            wb
+              ? "Every task in one list. Capture from anywhere with the Capture button."
+              : "Capture work quickly, then add detail only when it helps."
+          }
           hideOnMobile
         />
         <TaskFilterPersistence
@@ -110,31 +114,33 @@ export default async function TasksPage({
         />
         <MobileToolbar
           items={[
-            { id: "capture", label: "New task" },
+            ...(wb ? [] : [{ id: "capture", label: "New task" }]),
             { id: "filters", label: "Filters", count: filterCount }
           ]}
         />
-        <MobilePanel id="capture" label="New task" focusId="quick-title">
-          <div className="sm:mb-6">
-            <QuickCapture defaultDueDate={dueDefault} />
-          </div>
-          {!wb && (
-            <details className="mb-6 mt-3 rounded-xl border bg-card sm:hidden">
-              <summary className="cursor-pointer rounded-xl px-4 py-3 text-sm font-medium hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
-                Add details
-              </summary>
-              <div className="border-t p-4">
-                <TaskForm
-                  key="new-task-mobile"
-                  task={null}
-                  cancelHref={tasksHref(filters)}
-                  projects={projects}
-                  tags={tags}
-                />
-              </div>
-            </details>
-          )}
-        </MobilePanel>
+        {wb ? null : (
+          <MobilePanel id="capture" label="New task" focusId="quick-title">
+            <div className="sm:mb-6">
+              <QuickCapture defaultDueDate={dueDefault} />
+            </div>
+            {!wb && (
+              <details className="mb-6 mt-3 rounded-xl border bg-card sm:hidden">
+                <summary className="cursor-pointer rounded-xl px-4 py-3 text-sm font-medium hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
+                  Add details
+                </summary>
+                <div className="border-t p-4">
+                  <TaskForm
+                    key="new-task-mobile"
+                    task={null}
+                    cancelHref={tasksHref(filters)}
+                    projects={projects}
+                    tags={tags}
+                  />
+                </div>
+              </details>
+            )}
+          </MobilePanel>
+        )}
         <div
           className={
             editing || creating

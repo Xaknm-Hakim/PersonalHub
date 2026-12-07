@@ -1,5 +1,4 @@
 import Link from "next/link";
-import { QuickCapture } from "@/components/quick-capture";
 import { ListSection } from "@/components/list-section";
 import { PageHeader } from "@/components/page-header";
 import { Badge } from "@/components/ui/badge";
@@ -72,9 +71,6 @@ export async function WorkbenchToday({
         title="Today"
         description={`${formatDate(dashboard.todayDate)}. Planned work, deadlines and what needs attention.`}
       />
-      <section className="mb-6" aria-label="Quick capture">
-        <QuickCapture />
-      </section>
       <div className="grid gap-6 lg:grid-cols-2">
         <WorkbenchSection
           id="today-planned"
