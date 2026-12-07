@@ -30,24 +30,26 @@ export function WorkbenchRow({ row }: { row: WorkbenchRowData }) {
   ].filter(Boolean);
   return (
     <li
-      className={`flex items-center gap-2 px-3 py-2 ${row.overdue ? "border-l-2 border-l-destructive" : ""}`}
+      className={`flex flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2 ${row.overdue ? "border-l-2 border-l-destructive" : ""}`}
     >
-      <div className="min-w-0 flex-1">
+      <div className="min-w-0 flex-1 basis-56">
         <Link
           href={row.href}
-          className="block truncate rounded text-sm font-medium hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="block break-words rounded text-sm font-medium hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           aria-label={`Open ${row.title}`}
         >
           {row.title}
         </Link>
         {meta.length > 0 && (
-          <p className="truncate text-xs text-muted-foreground">
+          <p className="break-words text-xs text-muted-foreground">
             {meta.join(" · ")}
           </p>
         )}
       </div>
       {row.priority && row.priority !== "medium" && (
-        <Badge className={priorityClass(row.priority)}>{row.priority}</Badge>
+        <Badge className={`shrink-0 ${priorityClass(row.priority)}`}>
+          {row.priority}
+        </Badge>
       )}
       {row.completableTask && (
         <CompleteTaskButton id={row.id} title={row.title} />
@@ -59,6 +61,7 @@ export function WorkbenchRow({ row }: { row: WorkbenchRowData }) {
             type="submit"
             size="sm"
             variant="outline"
+            className="min-h-11 md:min-h-9"
             aria-label={`Complete ${row.title}`}
           >
             Complete

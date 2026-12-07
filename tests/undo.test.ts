@@ -131,6 +131,39 @@ describe("undo record validation", () => {
     ).toThrow();
   });
 
+  it("rejects completedAt on its own", () => {
+    expect(() =>
+      parseUndoRecord({
+        operation: "edit",
+        entityId: "task-11",
+        before: { completedAt: null },
+        after: { completedAt: done }
+      })
+    ).toThrow();
+  });
+
+  it("rejects a done status without a completion time", () => {
+    expect(() =>
+      parseUndoRecord({
+        operation: "complete",
+        entityId: "task-12",
+        before: { status: "todo", completedAt: null },
+        after: { status: "done", completedAt: null }
+      })
+    ).toThrow();
+  });
+
+  it("rejects a non-done status that keeps a completion time", () => {
+    expect(() =>
+      parseUndoRecord({
+        operation: "reopen",
+        entityId: "task-13",
+        before: { status: "done", completedAt: done },
+        after: { status: "doing", completedAt: done }
+      })
+    ).toThrow();
+  });
+
   it("accepts a well-formed record from untyped input", () => {
     expect(
       parseUndoRecord({

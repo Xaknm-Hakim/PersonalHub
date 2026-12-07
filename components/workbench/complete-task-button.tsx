@@ -19,13 +19,15 @@ export function CompleteTaskButton({
   id: string;
   title: string;
 }) {
-  const { report } = useWorkbenchUndo();
+  const { begin, report } = useWorkbenchUndo();
   // The row unmounts when the list revalidates, so the record is reported here,
   // inside the action, rather than from an effect on this component.
   const [state, dispatch] = useActionState(
     async (_previous: CompleteTaskResult, form: FormData) => {
+      const ticket = begin();
       const result = await completeTaskWithUndoAction(form);
-      if (result.ok && result.undo) report({ title, record: result.undo });
+      if (result.ok && result.undo)
+        report(ticket, { title, record: result.undo });
       return result;
     },
     {} as CompleteTaskResult

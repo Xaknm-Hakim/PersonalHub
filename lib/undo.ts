@@ -90,12 +90,29 @@ const recordSchema = z
       });
     // A status change always carries completedAt, so the completion timestamp
     // is restored exactly and never guessed.
-    for (const side of [record.before, record.after])
+    for (const side of [record.before, record.after]) {
       if ("status" in side && !("completedAt" in side))
         context.addIssue({
           code: z.ZodIssueCode.custom,
           message: "Status changes must record completedAt on both sides."
         });
+      // completedAt on its own is not a supported mutation, so it is refused.
+      if ("completedAt" in side && !("status" in side))
+        context.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: "completedAt can only change together with status."
+        });
+      // A done task has a completion time; any other status has none.
+      if (side.status !== undefined && side.completedAt !== undefined) {
+        const done = side.status === "done";
+        if (done !== (side.completedAt !== null))
+          context.addIssue({
+            code: z.ZodIssueCode.custom,
+            message:
+              "A done task needs completedAt, and any other status must clear it."
+          });
+      }
+    }
   });
 
 /** Runtime validation of an undo record from any source. Throws ValidationError. */
