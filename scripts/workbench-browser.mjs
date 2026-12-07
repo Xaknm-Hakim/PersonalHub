@@ -88,10 +88,10 @@ const mobile = {
 
 if (baseURL) {
   await check(
-    "desktop: rail marks one current item on /tasks (Inbox)",
+    "desktop: Inbox is a dedicated route and marks the rail",
     async () => {
       const { context, page } = await signIn(baseURL, desktop);
-      await page.goto(`${baseURL}/tasks`);
+      await page.goto(`${baseURL}/inbox`);
       const current = await page
         .locator('nav[aria-label="Primary"] [aria-current="page"]')
         .allTextContents();
@@ -99,6 +99,37 @@ if (baseURL) {
         current.map((t) => t.trim()),
         ["Inbox"]
       );
+      await context.close();
+    }
+  );
+
+  await check(
+    "inbox: lists only open undated tasks, with no dated items",
+    async () => {
+      const { context, page } = await signIn(baseURL, desktop);
+      await page.goto(`${baseURL}/inbox`);
+      const text = await page.locator("main").innerText();
+      assert.match(text, /draft reading list/);
+      assert.doesNotMatch(text, /write lab report outline/);
+      assert.doesNotMatch(text, /email tutor/);
+      await context.close();
+    }
+  );
+
+  await check(
+    "today: planned and due sections are separate and unique",
+    async () => {
+      const { context, page } = await signIn(baseURL, desktop);
+      await page.goto(`${baseURL}/`);
+      const planned = await page
+        .locator('section[aria-labelledby="today-planned"]')
+        .innerText();
+      const due = await page
+        .locator('section[aria-labelledby="today-due"]')
+        .innerText();
+      assert.match(planned, /write lab report outline/);
+      assert.match(due, /submit lab worksheet/);
+      assert.doesNotMatch(due, /write lab report outline/);
       await context.close();
     }
   );
@@ -229,7 +260,7 @@ if (baseURL) {
     async () => {
       const { context, page } = await signIn(baseURL, mobile);
       const expectations = [
-        ["Inbox", "/tasks"],
+        ["Inbox", "/inbox"],
         ["Plan", "/timeline"],
         ["Projects", "/projects"],
         ["Notes", "/notes"],
