@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   buildDesk,
+  checkAssignmentPlan,
   checkPlan,
   compareBacklog,
   weekStrip,
@@ -179,5 +180,30 @@ describe("weekStrip", () => {
       { day: "2026-12-08", planned: 0, due: 0 },
       { day: "2026-12-09", planned: 0, due: 4 }
     ]);
+  });
+});
+
+describe("checkAssignmentPlan", () => {
+  const open = { status: "in_progress", deadline: "2026-12-10" };
+  it("allows a day on or before the deadline, and clearing the plan", () => {
+    expect(checkAssignmentPlan(open, "2026-12-10")).toEqual({ ok: true });
+    expect(checkAssignmentPlan(open, "2026-12-01")).toEqual({ ok: true });
+    expect(checkAssignmentPlan(open, null)).toEqual({ ok: true });
+  });
+  it("refuses a day after the deadline with the task wording", () => {
+    const refused = checkAssignmentPlan(open, "2026-12-11");
+    const task = checkPlan(
+      { status: "todo", startDate: null, dueDate: "2026-12-10" },
+      "2026-12-11"
+    );
+    expect(refused.ok).toBe(false);
+    expect(refused).toEqual(task);
+  });
+  it("refuses a finished assignment", () => {
+    for (const status of ["submitted", "graded", "completed", "cancelled"]) {
+      const result = checkAssignmentPlan({ ...open, status }, "2026-12-08");
+      expect(result.ok).toBe(false);
+      expect(result).toMatchObject({ code: "closed" });
+    }
   });
 });

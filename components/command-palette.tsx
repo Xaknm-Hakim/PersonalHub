@@ -16,6 +16,7 @@ import {
   MIN_QUERY_LENGTH,
   nextActionIndex,
   normalizeSearchQuery,
+  noteInspectorHref,
   searchActionLabels,
   searchTypeLabels,
   type SearchAction,
@@ -318,7 +319,15 @@ export function CommandPalette({
   const runResult = (hit: SearchHit) => {
     openerRef.current = null;
     setOpen(false);
-    router.push(hit.href);
+    router.push(
+      hit.type === "note"
+        ? noteInspectorHref(
+            window.location.pathname,
+            window.location.search,
+            hit.id
+          )
+        : hit.href
+    );
   };
 
   const runAction = async (

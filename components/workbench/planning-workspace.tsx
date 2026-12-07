@@ -90,6 +90,13 @@ export async function PlanningWorkspace({ params }: { params: Params }) {
           }
           planned={view(data.planned)}
           deadlines={view(data.deadlines)}
+          plannedAssignments={view(
+            data.plannedAssignments.map((a) => ({
+              ...a,
+              projectTitle: null,
+              kind: "assignment" as const
+            }))
+          )}
           commitments={data.commitments.map((c) => ({
             ...c,
             href: open(c.inspectId)

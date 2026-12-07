@@ -9,6 +9,7 @@ import {
   capResults,
   dayLabel,
   hitHref,
+  noteInspectorHref,
   nextActionIndex,
   noteContext,
   normalizeSearchQuery,
@@ -109,6 +110,27 @@ describe("search result shaping", () => {
     expect(hitHref("assignment", "a1")).toBe("/assignments?edit=a1");
     expect(hitHref("project", "p1")).toBe("/projects?edit=p1");
     expect(hitHref("note", "n1")).toBe("/notes?edit=n1");
+  });
+
+  it("opens a note beside the current page and keeps its context", () => {
+    expect(noteInspectorHref("/", "", "n1")).toBe("/?edit=n1");
+    expect(noteInspectorHref("/planning", "?date=2026-12-07&q=lab", "n1")).toBe(
+      "/planning?date=2026-12-07&q=lab&edit=n1"
+    );
+    expect(noteInspectorHref("/tasks", "?edit=t1&status=todo", "n1")).toBe(
+      "/tasks?edit=n1&status=todo"
+    );
+    expect(noteInspectorHref("/calendar", "?new=1&due=2026-12-09", "n1")).toBe(
+      "/calendar?edit=n1"
+    );
+  });
+
+  it("keeps the Notes deep link and uses it outside inspector hosts", () => {
+    expect(noteInspectorHref("/notes", "?tag=x", "n1")).toBe(
+      "/notes?tag=x&edit=n1"
+    );
+    expect(noteInspectorHref("/timeline", "", "n1")).toBe("/notes?edit=n1");
+    expect(noteInspectorHref("/settings", "?a=b", "n1")).toBe("/notes?edit=n1");
   });
 
   it("encodes ids in links", () => {

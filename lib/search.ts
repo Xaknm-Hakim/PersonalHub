@@ -59,6 +59,37 @@ export function hitHref(type: SearchEntityType, id: string): string {
   return `${workspaceFor[type]}?edit=${encodeURIComponent(id)}`;
 }
 
+/** Workspaces whose inspector can show a note beside the page's own content. */
+const noteHosts = new Set([
+  "/",
+  "/inbox",
+  "/planning",
+  "/calendar",
+  "/tasks",
+  "/projects",
+  "/assignments",
+  "/notes"
+]);
+
+/**
+ * Where a note opens. On a Workbench workspace that hosts the inspector it
+ * stays on the current page and only sets `?edit=`, keeping the day, filters
+ * and view. Anywhere else it falls back to the Notes workspace deep link.
+ */
+export function noteInspectorHref(
+  pathname: string,
+  search: string,
+  id: string
+): string {
+  if (!noteHosts.has(pathname)) return hitHref("note", id);
+  const query = new URLSearchParams(search);
+  query.delete("new");
+  query.delete("due");
+  query.delete("start");
+  query.set("edit", id);
+  return `${pathname}?${query.toString()}`;
+}
+
 /** Complete and plan are offered only for open tasks. */
 export function actionsFor(type: SearchEntityType, status?: string) {
   if (type !== "task" || !status || isTaskClosed(status)) return [];

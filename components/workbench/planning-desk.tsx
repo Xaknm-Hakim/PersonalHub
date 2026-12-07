@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import * as React from "react";
-import { planTaskAction } from "@/app/planning/actions";
+import { planAssignmentAction, planTaskAction } from "@/app/planning/actions";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -25,6 +25,8 @@ export type DeskRowView = {
   projectTitle: string | null;
   overdue?: boolean;
   alsoDue?: boolean;
+  /** Assignments are planned through the same start date; tasks are the default. */
+  kind?: "task" | "assignment";
   href: string;
 };
 
@@ -38,6 +40,7 @@ export type DeskCommitmentView = {
   date: string;
   kind: "deadline" | "target";
   overdue: boolean;
+  startDate: string | null;
   href: string;
 };
 
@@ -82,6 +85,7 @@ export function PlanningDesk({
   backlogPrevHref,
   planned,
   deadlines,
+  plannedAssignments,
   commitments,
   overdue,
   filters
@@ -105,6 +109,7 @@ export function PlanningDesk({
   backlogPrevHref?: string;
   planned: DeskRowView[];
   deadlines: DeskRowView[];
+  plannedAssignments: DeskRowView[];
   commitments: DeskCommitmentView[];
   overdue: DeskCommitmentView[];
   filters: React.ReactNode;
@@ -114,6 +119,21 @@ export function PlanningDesk({
   const [error, setError] = React.useState<string | null>(null);
   const [notice, setNotice] = React.useState<string | null>(null);
   const [, startTransition] = React.useTransition();
+  const plannedRows = [...planned, ...plannedAssignments];
+  const assignmentRows: DeskRowView[] = commitments
+    .filter((c) => c.entity === "assignment")
+    .map((c) => ({
+      id: c.inspectId,
+      title: c.title,
+      status: c.status,
+      priority: c.priority,
+      startDate: c.startDate,
+      dueDate: c.date,
+      projectTitle: null,
+      kind: "assignment",
+      href: c.href
+    }));
+  const otherCommitments = commitments.filter((c) => c.entity !== "assignment");
   const plannedHeading = React.useRef<HTMLHeadingElement>(null);
   const backlogHeading = React.useRef<HTMLHeadingElement>(null);
 
@@ -126,13 +146,17 @@ export function PlanningDesk({
     form.set("startDate", startDate ?? "");
     setPendingId(row.id);
     startTransition(async () => {
-      const result = await planTaskAction(form);
+      const result =
+        row.kind === "assignment"
+          ? await planAssignmentAction(form)
+          : await planTaskAction(form);
       setPendingId(null);
       if (!result.ok) {
         setError(result.message);
         return;
       }
-      if (result.undo)
+      // Assignments have no undo record, so the toast only confirms the change.
+      if (result.undo || row.kind === "assignment")
         undo.report(ticket, {
           title: result.title,
           record: result.undo,
@@ -264,7 +288,7 @@ export function PlanningDesk({
                 className="font-display text-lg font-medium focus:outline-none"
               >
                 Planned for {formatDayShort(day)}
-                <Count n={planned.length} />
+                <Count n={plannedRows.length} />
               </h2>
               <Link
                 href={newTaskHref}
@@ -278,13 +302,13 @@ export function PlanningDesk({
               Work you plan to start on this day (start date). Planning never
               changes a deadline.
             </p>
-            {planned.length === 0 ? (
+            {plannedRows.length === 0 ? (
               <Empty>
                 Nothing planned for this day. Use Plan on a backlog task.
               </Empty>
             ) : (
               <ul className="divide-y rounded-xl border bg-card">
-                {planned.map((row) => (
+                {plannedRows.map((row) => (
                   <DeskRow
                     key={row.id}
                     row={row}
@@ -329,7 +353,17 @@ export function PlanningDesk({
                     priority={row.priority}
                   />
                 ))}
-                {commitments.map((c) => (
+                {assignmentRows.map((row) => (
+                  <DeskRow
+                    key={`assignment-${row.id}`}
+                    row={row}
+                    day={day}
+                    pending={pendingId === row.id}
+                    onMove={move}
+                    mode="backlog"
+                  />
+                ))}
+                {otherCommitments.map((c) => (
                   <ReadOnlyRow
                     key={c.key}
                     title={c.title}
@@ -479,8 +513,12 @@ function DateJump({ day, jumpHref }: { day: string; jumpHref: string }) {
   );
 }
 
-function Meta({ row }: { row: DeskRowView }) {
+function Meta({ row, day }: { row: DeskRowView; day: string }) {
   const parts = [
+    row.kind === "assignment" ? "Assignment" : null,
+    row.startDate && row.kind === "assignment" && row.startDate !== day
+      ? `Planned ${formatDayShort(row.startDate)}`
+      : null,
     row.dueDate
       ? `${row.overdue ? "Overdue, deadline" : "Deadline"} ${formatDayShort(row.dueDate)}`
       : "No deadline",
@@ -542,7 +580,7 @@ function DeskRow({
         >
           {row.title}
         </Link>
-        <Meta row={row} />
+        <Meta row={row} day={day} />
       </div>
       {row.priority !== "medium" && (
         <Badge className={cn("shrink-0", priorityClass(row.priority))}>

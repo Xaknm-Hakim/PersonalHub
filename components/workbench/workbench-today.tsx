@@ -189,7 +189,9 @@ export async function WorkbenchToday({
           {dashboard.recentNotes.map((n) => (
             <Link
               key={n.id}
-              href={`/notes?edit=${n.id}`}
+              href={open(n.id)}
+              scroll={false}
+              data-inspector-link={n.id}
               className="block px-3 py-2 hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
             >
               <p className="break-words text-sm font-medium">{n.title}</p>

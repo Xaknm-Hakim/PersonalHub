@@ -1,4 +1,8 @@
 import Link from "next/link";
+import {
+  ContextNoteInspector,
+  findContextNote
+} from "@/components/workbench/context-note-inspector";
 import { notFound } from "next/navigation";
 import { EmptyState } from "@/components/empty-state";
 import { PageHeader } from "@/components/page-header";
@@ -54,7 +58,11 @@ export async function WorkbenchProjects({ params }: { params: Params }) {
     }),
     selection.mode === "edit" ? findProjectById(selection.id) : null
   ]);
-  if (selection.mode === "edit" && !editing) notFound();
+  const contextNote =
+    selection.mode === "edit" && !editing
+      ? await findContextNote(selection.id)
+      : null;
+  if (selection.mode === "edit" && !editing && !contextNote) notFound();
   const projects = status
     ? found
     : found.filter((p) => !isClosed("project", p.status));
@@ -261,6 +269,10 @@ export async function WorkbenchProjects({ params }: { params: Params }) {
               notes={editing.notes}
               closeHref={closeHref}
             />
+          </div>
+        ) : contextNote ? (
+          <div className="min-w-0">
+            <ContextNoteInspector note={contextNote} closeHref={closeHref} />
           </div>
         ) : selection.mode === "create" ? (
           <div className="min-w-0">
