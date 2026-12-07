@@ -105,8 +105,8 @@ export function CaptureOverlay() {
       );
       const current = draftRef.current;
       const base = draftFromDefaults({ reasons: {} });
-      if (draftIsDirty(current, base) && current.title.trim()) {
-        // Keep what was typed before an accidental close.
+      if (draftIsDirty(current, base)) {
+        // Keep what was typed before an accidental close, even with no title yet.
         setRestored(true);
         setDefaults({ reasons: {} });
       } else {
@@ -151,8 +151,9 @@ export function CaptureOverlay() {
   }, [confirmation]);
 
   const onCancel = (event: React.SyntheticEvent) => {
-    // Escape closes only the topmost layer.
-    if (!layers.ownsEscape(layerIds.capture)) event.preventDefault();
+    // A request in flight keeps the dialog open: its result decides what happens to the draft.
+    if (submittingRef.current || !layers.ownsEscape(layerIds.capture))
+      event.preventDefault();
   };
 
   const onClose = () => {
@@ -187,12 +188,23 @@ export function CaptureOverlay() {
     submittingRef.current = true;
     setPending(true);
     setMessage("");
+    const submitted = draft;
     try {
       const form = new FormData();
-      for (const [key, value] of Object.entries(draft)) form.set(key, value);
+      for (const [key, value] of Object.entries(submitted))
+        form.set(key, value);
       const result = await globalCaptureAction(form);
       if (result.ok) {
-        setDraft(emptyDraft);
+        // Clear only what was submitted: anything typed while the request ran stays.
+        setDraft((current) =>
+          Object.keys(submitted).every(
+            (key) =>
+              current[key as keyof CaptureDraft] ===
+              submitted[key as keyof CaptureDraft]
+          )
+            ? emptyDraft
+            : current
+        );
         setRestored(false);
         setErrors({});
         setConfirmation({
@@ -262,7 +274,8 @@ export function CaptureOverlay() {
         onClose={onClose}
         onKeyDown={(event) => trapTab(event.nativeEvent, event.currentTarget)}
         onClick={(event) => {
-          if (event.target === event.currentTarget) dialogRef.current?.close();
+          if (event.target === event.currentTarget && !submittingRef.current)
+            dialogRef.current?.close();
         }}
         className={cn(
           "fixed inset-x-0 bottom-0 top-auto m-0 w-full max-w-none rounded-t-2xl border-x-0 border-b-0 border-t bg-card p-0 text-card-foreground shadow-lg backdrop:bg-foreground/30",
@@ -294,6 +307,7 @@ export function CaptureOverlay() {
               size="icon"
               aria-label="Close capture"
               title="Close (Escape)"
+              disabled={pending}
               onClick={() => dialogRef.current?.close()}
             >
               <X className="h-4 w-4" aria-hidden="true" />
@@ -462,6 +476,7 @@ export function CaptureOverlay() {
             <Button
               type="button"
               variant="ghost"
+              disabled={pending}
               onClick={() => dialogRef.current?.close()}
             >
               Cancel

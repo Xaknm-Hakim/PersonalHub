@@ -162,6 +162,8 @@ export function CommandPalette({
   const [open, setOpen] = React.useState(false);
   const [query, setQuery] = React.useState("");
   const [active, setActive] = React.useState(0);
+  // Whether the latest pointer press on a result was a touch, so a tap selects first.
+  const touchPointer = React.useRef(false);
   const [singleKeyOn, setSingleKeyOn] = React.useState(false);
   const [isMac, setIsMac] = React.useState(false);
   const [announcement, setAnnouncement] = React.useState("");
@@ -627,7 +629,18 @@ export function CommandPalette({
                     aria-selected={selected}
                     data-result-type={hit.type}
                     onMouseMove={() => setActive(index)}
-                    onClick={() => runResult(hit)}
+                    onPointerDown={(event) => {
+                      touchPointer.current = event.pointerType === "touch";
+                    }}
+                    onClick={() => {
+                      // On touch the first tap selects a result and reveals its
+                      // actions; a second tap on the selected result opens it.
+                      if (touchPointer.current && !selected) {
+                        setActive(index);
+                        return;
+                      }
+                      runResult(hit);
+                    }}
                     className={cn(
                       "flex min-h-11 cursor-pointer flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-md px-3 py-1.5 text-sm",
                       selected
@@ -654,7 +667,8 @@ export function CommandPalette({
                       <span
                         className={cn(
                           "gap-1",
-                          selected ? "flex" : "hidden [@media(hover:none)]:flex"
+                          // Actions belong to the selected result only, on every device.
+                          selected ? "flex" : "hidden"
                         )}
                       >
                         {hit.actions.map((action, actionPosition) => (
@@ -671,7 +685,7 @@ export function CommandPalette({
                                 void runAction(hit, action, search.today);
                             }}
                             className={cn(
-                              "min-h-9 rounded-md border bg-background px-2 text-xs font-medium text-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                              "min-h-11 rounded-md border bg-background px-3 text-xs font-medium text-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:min-h-9 md:px-2",
                               selected &&
                                 actionIndex === actionPosition &&
                                 "ring-2 ring-ring"
@@ -730,7 +744,11 @@ export function CommandPalette({
                 ? "Up and Down choose, Right reaches a task's actions, Enter runs, Escape closes. "
                 : ""}
             </span>
-            <span className="md:hidden">Tap a result to run it. </span>
+            <span className="md:hidden">
+              {workbench
+                ? "Tap a result to select it, tap again to open it. "
+                : "Tap a result to run it. "}
+            </span>
             Single-key shortcuts are {singleKeyOn ? "on" : "off"}; they never
             work while typing.
           </p>
