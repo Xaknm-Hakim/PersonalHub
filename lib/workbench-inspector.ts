@@ -62,3 +62,23 @@ export function safeWorkspaceReturn(
   const rest = value.slice(base.length);
   return rest === "" || /^\?[^#\s]*$/.test(rest) ? value : base;
 }
+
+/** Workspaces that host the shared inspector, so a delete can return to the page it came from. */
+const inspectorHosts = ["/planning", "/calendar", "/inbox", "/"];
+
+/**
+ * Like safeWorkspaceReturn, but a delete started in the inspector may also
+ * return to another Workbench workspace that hosts it. Anything else, such as
+ * an external URL or a path with a fragment, falls back to the module base.
+ */
+export function safeInspectorReturn(
+  value: string | null | undefined,
+  base: string
+): string {
+  if (!value) return base;
+  const query = value.indexOf("?");
+  const path = query === -1 ? value : value.slice(0, query);
+  const rest = query === -1 ? "" : value.slice(query);
+  if (path !== base && !inspectorHosts.includes(path)) return base;
+  return rest === "" || /^\?[^#\s]*$/.test(rest) ? value : base;
+}

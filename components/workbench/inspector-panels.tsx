@@ -207,11 +207,13 @@ export function TaskInspector({
 export function NewTaskInspector({
   projects,
   tags,
-  closeHref
+  closeHref,
+  defaults
 }: {
   projects: Option[];
   tags: Tag[];
   closeHref: string;
+  defaults?: { startDate?: string; dueDate?: string };
 }) {
   return (
     <Inspector
@@ -221,8 +223,9 @@ export function NewTaskInspector({
       closeHref={closeHref}
     >
       <TaskForm
-        key="new-task"
+        key={`new-task:${defaults?.startDate ?? ""}:${defaults?.dueDate ?? ""}`}
         task={null}
+        defaults={defaults}
         cancelHref={closeHref}
         projects={projects}
         tags={tags}

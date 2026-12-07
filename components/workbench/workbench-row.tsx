@@ -8,6 +8,8 @@ import { formatDate, priorityClass } from "@/lib/utils";
 
 export type WorkbenchRowData = {
   id: string;
+  /** Id of the record the inspector opens, when it differs from `id`. */
+  inspectId?: string;
   title: string;
   priority?: string | null;
   href: string;
@@ -35,6 +37,8 @@ export function WorkbenchRow({ row }: { row: WorkbenchRowData }) {
       <div className="min-w-0 flex-1 basis-56">
         <Link
           href={row.href}
+          scroll={false}
+          data-inspector-link={row.inspectId ?? row.id}
           className="block break-words rounded text-sm font-medium hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           aria-label={`Open ${row.title}`}
         >

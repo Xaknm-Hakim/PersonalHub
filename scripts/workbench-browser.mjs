@@ -261,7 +261,7 @@ if (baseURL) {
       const { context, page } = await signIn(baseURL, mobile);
       const expectations = [
         ["Inbox", "/inbox"],
-        ["Plan", "/timeline"],
+        ["Plan", "/planning"],
         ["Projects", "/projects"],
         ["Notes", "/notes"],
         ["Timeline", "/timeline"],
@@ -1063,6 +1063,385 @@ if (baseURL) {
   );
 }
 
+// Phase E: Planning Desk, Calendar, Today upcoming and in-place inspector.
+if (baseURL) {
+  const planRow = (page, text) =>
+    page.locator("li").filter({ hasText: text }).first();
+
+  await check(
+    "plan: the Plan rail item opens the dedicated desk, not Timeline",
+    async () => {
+      const { context, page, errors } = await signIn(baseURL, desktop);
+      await page
+        .locator('nav[aria-label="Primary"] a', { hasText: "Plan" })
+        .click();
+      await page.waitForURL((url) => url.pathname === "/planning");
+      await page.getByRole("heading", { name: "Backlog" }).waitFor();
+      const current = await page
+        .locator('nav[aria-label="Primary"] [aria-current="page"]')
+        .allTextContents();
+      assert.deepEqual(
+        current.map((t) => t.trim()),
+        ["Plan"]
+      );
+      assert.deepEqual(errors, []);
+      await context.close();
+    }
+  );
+
+  await check(
+    "plan: a backlog task moves to the day by keyboard, keeps its deadline, and undo restores it",
+    async () => {
+      const { context, page, errors } = await signIn(baseURL, desktop);
+      await page.goto(`${baseURL}/planning?date=2026-12-08`);
+      const button = page.getByRole("button", {
+        name: /Plan Sample: renew passport.* for Tue 8 Dec/
+      });
+      await button.focus();
+      await page.keyboard.press("Enter");
+      const toast = toastFor(page, "Planned for Tue 8 Dec");
+      await toast.waitFor({ timeout: 15000 });
+      assert.match(await toast.innerText(), /Undo restores start date/);
+      const planned = page.locator("section[aria-labelledby='plan-planned']");
+      await planned
+        .getByText("Sample: renew passport (deadline only)")
+        .waitFor({ timeout: 15000 });
+      // The deadline is still 18 Dec: it shows on the planned row.
+      assert.match(
+        await planRow(page, "renew passport").innerText(),
+        /Deadline Fri 18 Dec/
+      );
+      await toast.getByRole("button", { name: "Undo" }).click();
+      await page
+        .locator("section[aria-labelledby='plan-backlog']")
+        .getByText("Sample: renew passport (deadline only)")
+        .waitFor({ timeout: 15000 });
+      assert.equal(
+        await planned
+          .getByText("Sample: renew passport (deadline only)")
+          .count(),
+        0
+      );
+      assert.deepEqual(errors, []);
+      await context.close();
+    }
+  );
+
+  await check(
+    "plan: an invalid reschedule gives a persistent explanation and changes nothing",
+    async () => {
+      const { context, page } = await signIn(baseURL, desktop);
+      await page.goto(`${baseURL}/planning?date=2026-12-08`);
+      await page
+        .getByRole("button", {
+          name: /Plan Sample: reply to supervisor.* for Tue 8 Dec/
+        })
+        .click();
+      const alert = page.locator('[role="alert"]', {
+        hasText: "Could not plan"
+      });
+      await alert.waitFor({ timeout: 15000 });
+      const text = await alert.innerText();
+      assert.match(text, /Its deadline is Wed 2 Dec/);
+      assert.match(text, /deadline was not changed/);
+      // Still in the backlog after a refresh, with the same deadline.
+      await page.reload();
+      assert.ok(
+        (await page
+          .locator("section[aria-labelledby='plan-backlog']")
+          .getByText("Sample: reply to supervisor")
+          .count()) > 0
+      );
+      await context.close();
+    }
+  );
+
+  await check(
+    "plan: date navigation is URL addressable and uses browser history",
+    async () => {
+      const { context, page } = await signIn(baseURL, desktop);
+      await page.goto(`${baseURL}/planning?date=2026-12-08`);
+      await page.getByRole("link", { name: "Next day" }).click();
+      await page.waitForURL(
+        (url) => url.searchParams.get("date") === "2026-12-09"
+      );
+      await page.getByText("Wednesday 9 December 2026").waitFor();
+      await page.getByLabel("Go to date").fill("2027-01-01");
+      await page.getByRole("button", { name: "Go", exact: true }).click();
+      await page.waitForURL(
+        (url) => url.searchParams.get("date") === "2027-01-01"
+      );
+      await page.getByText("Friday 1 January 2027").waitFor();
+      assert.ok(
+        (await page.getByText("Sample: new year planning session").count()) > 0
+      );
+      await page.goBack();
+      await page.waitForURL(
+        (url) => url.searchParams.get("date") === "2026-12-09"
+      );
+      await page.goBack();
+      await page.waitForURL(
+        (url) => url.searchParams.get("date") === "2026-12-08"
+      );
+      await page
+        .locator("main")
+        .getByRole("link", { name: "Today", exact: true })
+        .click();
+      await page.waitForURL((url) => !url.searchParams.has("date"));
+      await context.close();
+    }
+  );
+
+  await check(
+    "plan: a task planned and due on the same day is shown once, and a split task shows on each day",
+    async () => {
+      const { context, page } = await signIn(baseURL, desktop);
+      await page.goto(`${baseURL}/planning?date=2026-12-08`);
+      assert.equal(
+        await page
+          .getByRole("link", { name: /Open Sample: submit expense form/ })
+          .count(),
+        1
+      );
+      assert.match(
+        await planRow(page, "submit expense form").innerText(),
+        /Planned and due this day/
+      );
+      // Planned on the 8th, due on the 14th.
+      assert.ok(
+        (await page
+          .locator("section[aria-labelledby='plan-planned']")
+          .getByText("Sample: draft essay")
+          .count()) > 0
+      );
+      await page.goto(`${baseURL}/planning?date=2026-12-14`);
+      assert.ok(
+        (await page
+          .locator("section[aria-labelledby='plan-deadlines']")
+          .getByText("Sample: draft essay")
+          .count()) > 0
+      );
+      await context.close();
+    }
+  );
+
+  await check(
+    "plan: opening an item keeps the date and filters, and closing returns to them",
+    async () => {
+      const { context, page, errors } = await signIn(baseURL, desktop);
+      await page.goto(
+        `${baseURL}/planning?date=2026-12-08&q=Sample&priority=high`
+      );
+      await page
+        .getByRole("link", { name: /Open Sample: draft essay/ })
+        .click();
+      await inspector(page).waitFor({ timeout: 15000 });
+      const url = new URL(page.url());
+      assert.equal(url.pathname, "/planning");
+      assert.equal(url.searchParams.get("date"), "2026-12-08");
+      assert.equal(url.searchParams.get("q"), "Sample");
+      assert.equal(url.searchParams.get("priority"), "high");
+      assert.ok(url.searchParams.get("edit"));
+      await inspector(page)
+        .getByRole("link", { name: "Close" })
+        .first()
+        .click()
+        .catch(() => {});
+      await page.keyboard.press("Escape");
+      await inspector(page).waitFor({ state: "detached", timeout: 15000 });
+      const after = new URL(page.url());
+      assert.equal(after.searchParams.get("date"), "2026-12-08");
+      assert.equal(after.searchParams.get("q"), "Sample");
+      assert.equal(after.searchParams.has("edit"), false);
+      assert.deepEqual(errors, []);
+      await context.close();
+    }
+  );
+
+  await check(
+    "plan: a start date beyond the deadline can be chosen by date and is refused with a message",
+    async () => {
+      const { context, page } = await signIn(baseURL, desktop);
+      await page.goto(`${baseURL}/planning?date=2026-12-08`);
+      await page
+        .getByRole("button", {
+          name: /Choose another day for Sample: draft essay/
+        })
+        .click();
+      const input = page.getByLabel(/Plan Sample: draft essay.* for this date/);
+      await input.fill("2026-12-20");
+      await input.press("Enter");
+      const alert = page.locator('[role="alert"]', {
+        hasText: "Could not plan"
+      });
+      await alert.waitFor({ timeout: 15000 });
+      assert.match(await alert.innerText(), /Its deadline is Mon 14 Dec/);
+      await context.close();
+    }
+  );
+
+  await check(
+    "plan: mobile layout is one column with 44px touch targets and no overflow",
+    async () => {
+      const { context, page, errors } = await signIn(baseURL, mobile);
+      await page.goto(`${baseURL}/planning?date=2026-12-08`);
+      await page.getByRole("heading", { name: "Backlog" }).waitFor();
+      const overflow = await page.evaluate(
+        () =>
+          document.documentElement.scrollWidth -
+          document.documentElement.clientWidth
+      );
+      assert.equal(overflow, 0);
+      const plan = await page
+        .getByRole("button", { name: /^Plan / })
+        .first()
+        .boundingBox();
+      assert.ok(plan.height >= 44, `plan button height ${plan.height}`);
+      const planned = await page.locator("#plan-planned").boundingBox();
+      const backlog = await page.locator("#plan-backlog").boundingBox();
+      assert.ok(planned.y < backlog.y, "planned work comes before the backlog");
+      assert.ok(Math.abs(planned.x - backlog.x) < 2, "single column");
+      assert.deepEqual(errors, []);
+      await context.close();
+    }
+  );
+
+  await check(
+    "calendar: Workbench week view separates planned work, deadlines and project targets",
+    async () => {
+      const { context, page, errors } = await signIn(baseURL, desktop);
+      await page.goto(`${baseURL}/calendar?view=week&date=2026-12-08`);
+      const cell = page.locator('[data-day="2026-12-08"]');
+      await cell.waitFor();
+      const text = await cell.innerText();
+      assert.match(text, /Planned/);
+      assert.match(text, /Project target/);
+      // A plain task deadline (7 Dec) is labelled separately from planned work.
+      assert.match(
+        await page.locator('[data-day="2026-12-07"]').innerText(),
+        /Deadline/
+      );
+      assert.match(text, /Assignment deadline/);
+      // Planned and due the same day appears once.
+      assert.equal(
+        await cell.getByText("Sample: submit expense form").count(),
+        1
+      );
+      assert.match(text, /Planned and due/);
+      const page_ = await page.locator("main").innerText();
+      assert.match(page_, /not read back/);
+      assert.deepEqual(errors, []);
+      await context.close();
+    }
+  );
+
+  await check(
+    "calendar: existing deep links, month view and mobile agenda still work",
+    async () => {
+      const { context, page } = await signIn(baseURL, desktop);
+      await page.goto(`${baseURL}/calendar?month=2026-12`);
+      await page.getByText("December 2026").first().waitFor();
+      await page.goto(
+        `${baseURL}/calendar?view=month&date=2026-12-01&type=assignment`
+      );
+      await page.getByText("December 2026").first().waitFor();
+      assert.equal(
+        await page
+          .locator('[data-day] a:has-text("Sample: draft essay")')
+          .count(),
+        0
+      );
+      await page.getByRole("link", { name: "Next", exact: true }).click();
+      await page.waitForURL(
+        (url) => url.searchParams.get("date") === "2027-01-01"
+      );
+      await page.getByText("January 2027").first().waitFor();
+      assert.equal(new URL(page.url()).searchParams.get("type"), "assignment");
+      await context.close();
+      const m = await signIn(baseURL, mobile);
+      await m.page.goto(`${baseURL}/calendar?view=week&date=2026-12-08`);
+      await m.page.getByRole("region", { name: /Agenda/ }).waitFor();
+      const overflow = await m.page.evaluate(
+        () =>
+          document.documentElement.scrollWidth -
+          document.documentElement.clientWidth
+      );
+      assert.equal(overflow, 0);
+      await m.context.close();
+    }
+  );
+
+  await check(
+    "calendar: a day opens New task in the inspector with that day prefilled, and an item opens in place",
+    async () => {
+      const { context, page, errors } = await signIn(baseURL, desktop);
+      await page.goto(`${baseURL}/calendar?view=week&date=2026-12-08`);
+      await page.getByRole("link", { name: "Add task on 2026-12-10" }).click();
+      await inspector(page).waitFor({ timeout: 15000 });
+      assert.equal(
+        await inspector(page).locator('[name="dueDate"]').inputValue(),
+        "2026-12-10"
+      );
+      const url = new URL(page.url());
+      assert.equal(url.pathname, "/calendar");
+      assert.equal(url.searchParams.get("view"), "week");
+      assert.equal(url.searchParams.get("date"), "2026-12-08");
+      await page.keyboard.press("Escape");
+      await inspector(page).waitFor({ state: "detached" });
+      await page
+        .locator('[data-day="2026-12-08"] a', {
+          hasText: "Sample: draft essay"
+        })
+        .click();
+      await inspector(page).waitFor({ timeout: 15000 });
+      assert.equal(new URL(page.url()).pathname, "/calendar");
+      assert.match(await inspector(page).innerText(), /draft essay/);
+      assert.deepEqual(errors, []);
+      await context.close();
+    }
+  );
+
+  await check(
+    "today: a start-date-only task appears in Upcoming, and rows open the inspector in place",
+    async () => {
+      const { context, page, errors } = await signIn(baseURL, desktop);
+      await page.goto(`${baseURL}/`);
+      const upcoming = page.locator(
+        "section[aria-labelledby='today-upcoming']"
+      );
+      await upcoming
+        .getByText("Sample: read chapter 5 (start date only)")
+        .waitFor({ timeout: 15000 });
+      assert.match(
+        await upcoming.locator("li", { hasText: "read chapter 5" }).innerText(),
+        /Planned 09 Dec 2026/
+      );
+      await upcoming
+        .getByRole("link", { name: /Open Sample: read chapter 5/ })
+        .click();
+      await inspector(page).waitFor({ timeout: 15000 });
+      assert.equal(new URL(page.url()).pathname, "/");
+      assert.ok(new URL(page.url()).searchParams.get("edit"));
+      assert.deepEqual(errors, []);
+      await context.close();
+    }
+  );
+
+  await check(
+    "inbox: a row opens the inspector without leaving Inbox",
+    async () => {
+      const { context, page } = await signIn(baseURL, desktop);
+      await page.goto(`${baseURL}/inbox`);
+      await page
+        .getByRole("link", { name: /Open Sample: draft reading list/ })
+        .click();
+      await inspector(page).waitFor({ timeout: 15000 });
+      assert.equal(new URL(page.url()).pathname, "/inbox");
+      await context.close();
+    }
+  );
+}
+
 if (offURL) {
   await check(
     "flag off: v4.0 shell renders without the Workbench rail",
@@ -1096,6 +1475,26 @@ if (offURL) {
       assert.equal(await page.locator("[data-inspector-open]").count(), 0);
       assert.equal(await page.locator("#task-editor").count(), 1);
       assert.deepEqual(errors, []);
+      await context.close();
+    }
+  );
+
+  await check(
+    "flag off: Plan and the Workbench calendar do not exist, Timeline and the v4.0 calendar remain",
+    async () => {
+      const { context, page } = await signIn(offURL, desktop);
+      await page.goto(`${offURL}/planning`);
+      assert.match(await page.locator("body").innerText(), /no longer exists/i);
+      assert.equal(
+        await page.getByRole("heading", { name: "Backlog" }).count(),
+        0
+      );
+      await page.goto(`${offURL}/timeline`);
+      await page.getByRole("heading", { name: "Timeline" }).waitFor();
+      await page.goto(`${offURL}/calendar?view=week&date=2026-12-08`);
+      await page.getByRole("heading", { name: "Calendar" }).waitFor();
+      assert.equal(await page.getByRole("list", { name: "Legend" }).count(), 0);
+      assert.equal(await page.locator("[data-inspector-open]").count(), 0);
       await context.close();
     }
   );

@@ -32,8 +32,11 @@ export function TaskForm({
   projects,
   tags,
   cancelHref = "/tasks",
-  withUndo = false
+  withUndo = false,
+  defaults
 }: {
+  /** Prefill for a new task, such as the day picked on the calendar or planning desk. */
+  defaults?: { startDate?: string; dueDate?: string };
   /** Workbench inspector: saves through the undo-aware action and offers undo. */
   withUndo?: boolean;
   task: Task;
@@ -118,7 +121,7 @@ export function TaskForm({
         )}
         {error("title")}
       </label>
-      <details open={!!task} className="rounded-md border p-3">
+      <details open={!!task || !!defaults} className="rounded-md border p-3">
         <summary className="cursor-pointer text-sm font-medium">
           Advanced details
         </summary>
@@ -196,7 +199,7 @@ export function TaskForm({
                 name="startDate"
                 defaultValue={saved(
                   "startDate",
-                  dateInputValue(task?.startDate)
+                  dateInputValue(task?.startDate) || defaults?.startDate || ""
                 )}
               />
             </label>
@@ -206,7 +209,10 @@ export function TaskForm({
                 className="mt-1"
                 type="date"
                 name="dueDate"
-                defaultValue={saved("dueDate", dateInputValue(task?.dueDate))}
+                defaultValue={saved(
+                  "dueDate",
+                  dateInputValue(task?.dueDate) || defaults?.dueDate || ""
+                )}
               />
               {error("dueDate")}
             </label>

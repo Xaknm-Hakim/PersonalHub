@@ -74,4 +74,96 @@ describe("buildTodaySections", () => {
       deadline: "2026-12-01"
     });
   });
+
+  it("adds start-date-only tasks planned within the upcoming window", () => {
+    const planned = (
+      id: string,
+      startDate: string,
+      dueDate: string | null
+    ) => ({
+      id,
+      title: id,
+      status: "todo",
+      priority: "medium",
+      startDate,
+      dueDate,
+      placement: "planned" as const
+    });
+    const s = buildTodaySections({
+      todayRows: [],
+      today: [],
+      overdue: [],
+      comingSoon: [item("task", "due-soon", "2026-12-10")],
+      upcomingPlanned: [
+        planned("start-only", "2026-12-09", null),
+        planned("start-and-later-deadline", "2026-12-11", "2026-12-30"),
+        planned("also-due", "2026-12-08", "2026-12-10")
+      ]
+    });
+    expect(s.upcoming.map((r) => r.id)).toEqual([
+      "also-due",
+      "start-only",
+      "due-soon",
+      "start-and-later-deadline"
+    ]);
+    const startOnly = s.upcoming.find((r) => r.id === "start-only")!;
+    expect(startOnly.planned).toBe("2026-12-09");
+    expect(startOnly.deadline).toBeNull();
+  });
+
+  it("lists a task once when it is both planned and due within the window", () => {
+    const s = buildTodaySections({
+      todayRows: [],
+      today: [],
+      overdue: [],
+      comingSoon: [
+        item("task", "t", "2026-12-10", { startDate: "2026-12-08" })
+      ],
+      upcomingPlanned: [
+        {
+          id: "t",
+          title: "t",
+          status: "todo",
+          priority: "medium",
+          startDate: "2026-12-08",
+          dueDate: "2026-12-10",
+          placement: "planned"
+        }
+      ]
+    });
+    expect(s.upcoming.map((r) => r.id)).toEqual(["t"]);
+    expect(s.upcoming[0].planned).toBe("2026-12-08");
+    expect(s.upcoming[0].deadline).toBe("2026-12-10");
+  });
+
+  it("keeps today's planned task out of upcoming and sorts upcoming by its first date", () => {
+    const s = buildTodaySections({
+      todayRows: [row("now", "planned")],
+      today: [],
+      overdue: [],
+      comingSoon: [item("task", "b", "2026-12-12")],
+      upcomingPlanned: [
+        {
+          id: "now",
+          title: "now",
+          status: "todo",
+          priority: "medium",
+          startDate: "2026-12-07",
+          dueDate: null,
+          placement: "planned"
+        },
+        {
+          id: "a",
+          title: "a",
+          status: "todo",
+          priority: "medium",
+          startDate: "2026-12-09",
+          dueDate: null,
+          placement: "planned"
+        }
+      ]
+    });
+    expect(s.planned.map((r) => r.id)).toEqual(["now"]);
+    expect(s.upcoming.map((r) => r.id)).toEqual(["a", "b"]);
+  });
 });

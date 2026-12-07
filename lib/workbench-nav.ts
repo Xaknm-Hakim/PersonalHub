@@ -2,7 +2,7 @@ import { captureHref, isActiveRoute } from "@/lib/navigation";
 
 /**
  * Navigation model for the v5 Workbench shell. Pure data and functions, with
- * no React, so it can be unit tested. Every href is an existing route or a Workbench-owned route (/inbox); the
+ * no React, so it can be unit tested. Every href is an existing route or a Workbench-owned route (/inbox, /planning); the
  * Workbench never invents or moves a route. Icons are named here and mapped to
  * components in the shell.
  */
@@ -36,19 +36,13 @@ export const primaryDestinations: readonly WorkbenchDestination[] = [
     icon: "inbox",
     temporary: false
   },
-  {
-    href: "/timeline",
-    label: "Plan",
-    icon: "plan",
-    temporary: true,
-    replacedIn: "Phase E"
-  },
+  { href: "/planning", label: "Plan", icon: "plan", temporary: false },
   { href: "/projects", label: "Projects", icon: "projects", temporary: false },
   { href: "/notes", label: "Notes", icon: "notes", temporary: false },
   { href: "/calendar", label: "Calendar", icon: "calendar", temporary: false }
 ];
 
-/** Desktop More dialog: destinations that are not in the rail. Timeline stays reachable here while Plan is temporary. */
+/** Desktop More dialog: destinations that are not in the rail. Timeline stays reachable here beside the dedicated Plan workspace. */
 export const moreDestinations: readonly WorkbenchDestination[] = [
   { href: "/tasks", label: "Tasks", icon: "tasks", temporary: false },
   { href: "/timeline", label: "Timeline", icon: "plan", temporary: false },
@@ -74,13 +68,7 @@ export const mobileMoreDestinations: readonly WorkbenchDestination[] = [
     icon: "inbox",
     temporary: false
   },
-  {
-    href: "/timeline",
-    label: "Plan",
-    icon: "plan",
-    temporary: true,
-    replacedIn: "Phase E"
-  },
+  { href: "/planning", label: "Plan", icon: "plan", temporary: false },
   { href: "/projects", label: "Projects", icon: "projects", temporary: false },
   { href: "/notes", label: "Notes", icon: "notes", temporary: false },
   { href: "/timeline", label: "Timeline", icon: "plan", temporary: false },

@@ -1,0 +1,681 @@
+"use client";
+
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import * as React from "react";
+import { planTaskAction } from "@/app/planning/actions";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { useWorkbenchUndo } from "@/components/workbench/undo-toast";
+import { cn, priorityClass, statusLabel } from "@/lib/utils";
+import {
+  formatDayLong,
+  formatDayShort,
+  shiftDayKey
+} from "@/lib/workbench-context";
+
+export type DeskRowView = {
+  id: string;
+  title: string;
+  status: string;
+  priority: string;
+  startDate: string | null;
+  dueDate: string | null;
+  projectTitle: string | null;
+  overdue?: boolean;
+  alsoDue?: boolean;
+  href: string;
+};
+
+export type DeskCommitmentView = {
+  key: string;
+  inspectId: string;
+  entity: "task" | "assignment" | "project";
+  title: string;
+  status: string;
+  priority: string;
+  date: string;
+  kind: "deadline" | "target";
+  overdue: boolean;
+  href: string;
+};
+
+export type DeskStripView = {
+  day: string;
+  planned: number;
+  due: number;
+  href: string;
+};
+
+const btn = "min-h-11 md:min-h-9";
+
+const commitmentLabel = (c: DeskCommitmentView) =>
+  c.entity === "assignment"
+    ? "Assignment deadline"
+    : c.entity === "project"
+      ? "Project target"
+      : "Task deadline";
+
+/**
+ * The Planning Desk. Planning writes only the start date, through
+ * planTaskAction, and reports every change to the shared undo toast. Moving
+ * work between the backlog and the day uses ordinary buttons and a date field,
+ * so the whole flow works from the keyboard and on touch screens; there is no
+ * drag-and-drop to learn.
+ */
+export function PlanningDesk({
+  day,
+  today,
+  prevHref,
+  nextHref,
+  todayHref,
+  jumpHref,
+  newTaskHref,
+  strip,
+  backlog,
+  backlogTotal,
+  planned,
+  deadlines,
+  commitments,
+  overdue,
+  filters
+}: {
+  day: string;
+  today: string;
+  prevHref: string;
+  nextHref: string;
+  todayHref: string;
+  /** A planning URL whose date is the literal text DATE, replaced by the date control. */
+  jumpHref: string;
+  newTaskHref: string;
+  strip: DeskStripView[];
+  backlog: DeskRowView[];
+  backlogTotal: number;
+  planned: DeskRowView[];
+  deadlines: DeskRowView[];
+  commitments: DeskCommitmentView[];
+  overdue: DeskCommitmentView[];
+  filters: React.ReactNode;
+}) {
+  const undo = useWorkbenchUndo();
+  const [pendingId, setPendingId] = React.useState<string | null>(null);
+  const [error, setError] = React.useState<string | null>(null);
+  const [notice, setNotice] = React.useState<string | null>(null);
+  const [, startTransition] = React.useTransition();
+  const plannedHeading = React.useRef<HTMLHeadingElement>(null);
+  const backlogHeading = React.useRef<HTMLHeadingElement>(null);
+
+  const move = (row: DeskRowView, startDate: string | null) => {
+    setError(null);
+    setNotice(null);
+    const ticket = undo.begin();
+    const form = new FormData();
+    form.set("id", row.id);
+    form.set("startDate", startDate ?? "");
+    setPendingId(row.id);
+    startTransition(async () => {
+      const result = await planTaskAction(form);
+      setPendingId(null);
+      if (!result.ok) {
+        setError(result.message);
+        return;
+      }
+      if (result.undo)
+        undo.report(ticket, {
+          title: result.title,
+          record: result.undo,
+          verb: result.verb
+        });
+      else setNotice(`${result.verb} "${result.title}".`);
+      // The moved row leaves its list, so keep keyboard focus in the list it joined.
+      (startDate ? plannedHeading : backlogHeading).current?.focus({
+        preventScroll: true
+      });
+    });
+  };
+
+  return (
+    <div>
+      <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
+        <div className="min-w-0">
+          <h1 className="font-display text-2xl font-medium">Plan</h1>
+          <p className="mt-1 break-words text-sm text-muted-foreground">
+            <span className="font-medium text-foreground">
+              {formatDayLong(day)}
+            </span>
+            {day === today ? " (today)" : ""}
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button asChild variant="outline" className={btn}>
+            <Link href={prevHref} scroll={false} aria-label="Previous day">
+              Previous
+            </Link>
+          </Button>
+          <Button asChild variant="secondary" className={btn}>
+            <Link href={todayHref} scroll={false}>
+              Today
+            </Link>
+          </Button>
+          <Button asChild variant="outline" className={btn}>
+            <Link href={nextHref} scroll={false} aria-label="Next day">
+              Next
+            </Link>
+          </Button>
+          <DateJump day={day} jumpHref={jumpHref} />
+        </div>
+      </div>
+
+      <nav
+        aria-label="Days of this week"
+        className="mb-4 grid grid-cols-7 gap-1 sm:gap-2"
+      >
+        {strip.map((s) => (
+          <Link
+            key={s.day}
+            href={s.href}
+            scroll={false}
+            aria-current={s.day === day ? "date" : undefined}
+            aria-label={`${formatDayShort(s.day)}: ${s.planned} planned, ${s.due} due`}
+            className={cn(
+              "flex min-h-14 min-w-0 flex-col items-center justify-start rounded-lg border px-1 py-1.5 text-center text-xs hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+              s.day === day && "border-primary bg-accent/60",
+              s.day === today && s.day !== day && "border-primary/50"
+            )}
+          >
+            <span className="font-medium">
+              {formatDayShort(s.day).split(" ")[0]}
+            </span>
+            <span className="text-sm font-semibold">
+              {Number(s.day.slice(8))}
+            </span>
+            <span
+              className={cn(
+                "text-sky-700 dark:text-sky-300",
+                s.planned === 0 && "invisible"
+              )}
+              aria-hidden="true"
+            >
+              {s.planned} plan
+            </span>
+            <span
+              className={cn(
+                "text-amber-700 dark:text-amber-300",
+                s.due === 0 && "invisible"
+              )}
+              aria-hidden="true"
+            >
+              {s.due} due
+            </span>
+          </Link>
+        ))}
+      </nav>
+
+      {filters}
+
+      <div role="status" aria-live="polite" className="sr-only">
+        {notice}
+      </div>
+      {error && (
+        <div
+          role="alert"
+          className="mb-4 flex flex-wrap items-start gap-3 rounded-xl border border-destructive bg-card px-4 py-3 text-sm"
+        >
+          <p className="min-w-0 flex-1 basis-56 break-words text-destructive">
+            {error}
+          </p>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className={btn}
+            onClick={() => setError(null)}
+          >
+            Dismiss
+          </Button>
+        </div>
+      )}
+      {notice && (
+        <p className="mb-4 rounded-xl border bg-card px-4 py-3 text-sm">
+          {notice}
+        </p>
+      )}
+
+      <div className="grid gap-6 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+        <div className="min-w-0 space-y-6">
+          <section aria-labelledby="plan-planned" className="min-w-0">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <h2
+                id="plan-planned"
+                ref={plannedHeading}
+                tabIndex={-1}
+                className="font-display text-lg font-medium focus:outline-none"
+              >
+                Planned for {formatDayShort(day)}
+                <Count n={planned.length} />
+              </h2>
+              <Link
+                href={newTaskHref}
+                scroll={false}
+                className="inline-flex min-h-11 items-center rounded-md px-2 text-sm font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:min-h-9"
+              >
+                New task for this day
+              </Link>
+            </div>
+            <p className="mb-2 text-xs text-muted-foreground">
+              Work you plan to start on this day (start date). Planning never
+              changes a deadline.
+            </p>
+            {planned.length === 0 ? (
+              <Empty>
+                Nothing planned for this day. Use Plan on a backlog task.
+              </Empty>
+            ) : (
+              <ul className="divide-y rounded-xl border bg-card">
+                {planned.map((row) => (
+                  <DeskRow
+                    key={row.id}
+                    row={row}
+                    day={day}
+                    pending={pendingId === row.id}
+                    onMove={move}
+                    mode="planned"
+                  />
+                ))}
+              </ul>
+            )}
+          </section>
+
+          <section aria-labelledby="plan-deadlines" className="min-w-0">
+            <h2
+              id="plan-deadlines"
+              className="font-display text-lg font-medium"
+            >
+              Deadlines and commitments
+              <Count n={deadlines.length + commitments.length} />
+            </h2>
+            <p className="mb-2 text-xs text-muted-foreground">
+              What falls due on this day. A task planned and due on the same day
+              is listed once, under Planned.
+            </p>
+            {deadlines.length + commitments.length === 0 ? (
+              <Empty>No deadlines or commitments on this day.</Empty>
+            ) : (
+              <ul className="divide-y rounded-xl border bg-card">
+                {deadlines.map((row) => (
+                  <ReadOnlyRow
+                    key={`task-${row.id}`}
+                    title={row.title}
+                    href={row.href}
+                    id={row.id}
+                    label="Task deadline"
+                    meta={
+                      row.startDate
+                        ? `Planned ${formatDayShort(row.startDate)}`
+                        : "Not planned yet"
+                    }
+                    priority={row.priority}
+                  />
+                ))}
+                {commitments.map((c) => (
+                  <ReadOnlyRow
+                    key={c.key}
+                    title={c.title}
+                    href={c.href}
+                    id={c.inspectId}
+                    label={commitmentLabel(c)}
+                    meta={statusLabel(c.status)}
+                    priority={c.priority}
+                  />
+                ))}
+              </ul>
+            )}
+          </section>
+
+          {overdue.length > 0 && (
+            <section aria-labelledby="plan-overdue" className="min-w-0">
+              <h2
+                id="plan-overdue"
+                className="font-display text-lg font-medium"
+              >
+                Overdue
+                <Count n={overdue.length} />
+              </h2>
+              <p className="mb-2 text-xs text-muted-foreground">
+                Past their deadline and not shown in the backlog. Open one to
+                review its dates.
+              </p>
+              <ul className="divide-y rounded-xl border bg-card">
+                {overdue.map((c) => (
+                  <ReadOnlyRow
+                    key={c.key}
+                    title={c.title}
+                    href={c.href}
+                    id={c.inspectId}
+                    label={`${commitmentLabel(c)} ${formatDayShort(c.date)}`}
+                    meta={statusLabel(c.status)}
+                    priority={c.priority}
+                    overdue
+                  />
+                ))}
+              </ul>
+            </section>
+          )}
+        </div>
+
+        <section aria-labelledby="plan-backlog" className="min-w-0">
+          <h2
+            id="plan-backlog"
+            ref={backlogHeading}
+            tabIndex={-1}
+            className="font-display text-lg font-medium focus:outline-none"
+          >
+            Backlog
+            <Count n={backlogTotal} />
+          </h2>
+          <p className="mb-2 text-xs text-muted-foreground">
+            Open tasks with no planned day. A task that only has a deadline is
+            here until you plan it.
+          </p>
+          {backlog.length === 0 ? (
+            <Empty>
+              Nothing unplanned. Capture a task to add to the backlog.
+            </Empty>
+          ) : (
+            <ul className="divide-y rounded-xl border bg-card">
+              {backlog.map((row) => (
+                <DeskRow
+                  key={row.id}
+                  row={row}
+                  day={day}
+                  pending={pendingId === row.id}
+                  onMove={move}
+                  mode="backlog"
+                />
+              ))}
+            </ul>
+          )}
+          {backlogTotal > backlog.length && (
+            <p className="mt-2 text-xs text-muted-foreground">
+              Showing {backlog.length} of {backlogTotal}. Search or filter to
+              narrow the backlog.
+            </p>
+          )}
+        </section>
+      </div>
+    </div>
+  );
+}
+
+function Count({ n }: { n: number }) {
+  return (
+    <span className="ml-2 text-sm font-normal text-muted-foreground">{n}</span>
+  );
+}
+
+function Empty({ children }: { children: React.ReactNode }) {
+  return (
+    <p className="rounded-xl border border-dashed bg-muted/30 px-4 py-3 text-sm text-muted-foreground">
+      {children}
+    </p>
+  );
+}
+
+function DateJump({ day, jumpHref }: { day: string; jumpHref: string }) {
+  const router = useRouter();
+  const [value, setValue] = React.useState(day);
+  React.useEffect(() => setValue(day), [day]);
+  return (
+    <form
+      className="flex items-center gap-2"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (/^\d{4}-\d{2}-\d{2}$/.test(value))
+          router.push(jumpHref.replace("DATE", value), { scroll: false });
+      }}
+    >
+      <label className="sr-only" htmlFor="plan-date">
+        Go to date
+      </label>
+      <Input
+        id="plan-date"
+        type="date"
+        value={value}
+        onChange={(event) => setValue(event.target.value)}
+        className="min-h-11 w-40 md:min-h-9"
+      />
+      <Button type="submit" variant="outline" className={btn}>
+        Go
+      </Button>
+    </form>
+  );
+}
+
+function Meta({ row }: { row: DeskRowView }) {
+  const parts = [
+    row.dueDate
+      ? `${row.overdue ? "Overdue, deadline" : "Deadline"} ${formatDayShort(row.dueDate)}`
+      : "No deadline",
+    row.alsoDue ? "Planned and due this day" : null,
+    row.projectTitle
+  ].filter(Boolean);
+  return (
+    <p
+      className={cn(
+        "break-words text-xs text-muted-foreground",
+        row.overdue && "text-destructive"
+      )}
+    >
+      {parts.join(" · ")}
+    </p>
+  );
+}
+
+function DeskRow({
+  row,
+  day,
+  pending,
+  onMove,
+  mode
+}: {
+  row: DeskRowView;
+  day: string;
+  pending: boolean;
+  onMove: (row: DeskRowView, startDate: string | null) => void;
+  mode: "backlog" | "planned";
+}) {
+  const [picking, setPicking] = React.useState(false);
+  const [date, setDate] = React.useState(row.startDate ?? day);
+  const pickerRef = React.useRef<HTMLInputElement>(null);
+  const toggleRef = React.useRef<HTMLButtonElement>(null);
+  React.useEffect(() => {
+    if (picking) pickerRef.current?.focus();
+  }, [picking]);
+  const act = (startDate: string | null) => {
+    setPicking(false);
+    onMove(row, startDate);
+  };
+  return (
+    <li
+      aria-busy={pending}
+      className={cn(
+        "flex flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2",
+        row.overdue && "border-l-2 border-l-destructive",
+        pending && "opacity-60"
+      )}
+    >
+      <div className="min-w-0 flex-1 basis-56">
+        <Link
+          href={row.href}
+          scroll={false}
+          data-inspector-link={row.id}
+          aria-label={`Open ${row.title}`}
+          className="block break-words rounded text-sm font-medium hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          {row.title}
+        </Link>
+        <Meta row={row} />
+      </div>
+      {row.priority !== "medium" && (
+        <Badge className={cn("shrink-0", priorityClass(row.priority))}>
+          {row.priority}
+        </Badge>
+      )}
+      <div className="flex flex-wrap items-center gap-2">
+        {mode === "backlog" ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            className={btn}
+            disabled={pending}
+            aria-label={`Plan ${row.title} for ${formatDayShort(day)}`}
+            onClick={() => act(day)}
+          >
+            Plan for {formatDayShort(day)}
+          </Button>
+        ) : (
+          <>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className={btn}
+              disabled={pending}
+              aria-label={`Move ${row.title} to ${formatDayShort(shiftDayKey(day, -1))}`}
+              onClick={() => act(shiftDayKey(day, -1))}
+            >
+              Day before
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className={btn}
+              disabled={pending}
+              aria-label={`Move ${row.title} to ${formatDayShort(shiftDayKey(day, 1))}`}
+              onClick={() => act(shiftDayKey(day, 1))}
+            >
+              Day after
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              className={btn}
+              disabled={pending}
+              aria-label={`Move ${row.title} back to the backlog`}
+              onClick={() => act(null)}
+            >
+              Unplan
+            </Button>
+          </>
+        )}
+        <Button
+          ref={toggleRef}
+          type="button"
+          size="sm"
+          variant="ghost"
+          className={btn}
+          disabled={pending}
+          aria-expanded={picking}
+          aria-label={`Choose another day for ${row.title}`}
+          onClick={() => setPicking((open) => !open)}
+        >
+          Other day
+        </Button>
+      </div>
+      {picking && (
+        <form
+          className="flex w-full flex-wrap items-center gap-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (/^\d{4}-\d{2}-\d{2}$/.test(date)) act(date);
+          }}
+          onKeyDown={(event) => {
+            if (event.key === "Escape") {
+              event.stopPropagation();
+              setPicking(false);
+              toggleRef.current?.focus();
+            }
+          }}
+        >
+          <label className="sr-only" htmlFor={`plan-day-${row.id}`}>
+            Plan {row.title} for this date
+          </label>
+          <Input
+            id={`plan-day-${row.id}`}
+            ref={pickerRef}
+            type="date"
+            value={date}
+            onChange={(event) => setDate(event.target.value)}
+            className="min-h-11 w-40 md:min-h-9"
+          />
+          <Button type="submit" size="sm" className={btn} disabled={pending}>
+            Set day
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className={btn}
+            onClick={() => {
+              setPicking(false);
+              toggleRef.current?.focus();
+            }}
+          >
+            Cancel
+          </Button>
+        </form>
+      )}
+    </li>
+  );
+}
+
+function ReadOnlyRow({
+  title,
+  href,
+  id,
+  label,
+  meta,
+  priority,
+  overdue = false
+}: {
+  title: string;
+  href: string;
+  id: string;
+  label: string;
+  meta: string;
+  priority: string;
+  overdue?: boolean;
+}) {
+  return (
+    <li
+      className={cn(
+        "flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2",
+        overdue && "border-l-2 border-l-destructive"
+      )}
+    >
+      <div className="min-w-0 flex-1 basis-56">
+        <Link
+          href={href}
+          scroll={false}
+          data-inspector-link={id}
+          aria-label={`Open ${title}`}
+          className="block break-words rounded text-sm font-medium hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          {title}
+        </Link>
+        <p className="break-words text-xs text-muted-foreground">
+          {label} · {meta}
+        </p>
+      </div>
+      {priority !== "medium" && (
+        <Badge className={cn("shrink-0", priorityClass(priority))}>
+          {priority}
+        </Badge>
+      )}
+    </li>
+  );
+}
