@@ -64,3 +64,40 @@ Branch `claude/project-thread-3wdt4l`, based on `claude/v5-integration` at 6e7f9
 - Screenshots of nine workspaces at 1440 px and 390 px (light) are in `/mnt/project-files/v5-phase-gh/`.
 
 Not run yet: integration, API, MCP, infrastructure and flag-off regression gates; screenshots at 320, 768, 1024 and 1280 px; dark theme screenshots; interaction screenshots of the palette and capture.
+
+## Final G + H acceptance (2026-12-07)
+
+Stack: PR 35 (e6f93b0), PR 36 (29a2c2c), PR 37 (b5cbdad). Unmerged. No main merge, no deployment, no schema change, no feature expansion.
+
+| Item                                  | Status          | Classification                                   | Notes                                                                                                                                                                                                                                                                                                                                                                                            |
+| ------------------------------------- | --------------- | ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Artifact comparison                   | partial         | release-blocking                                 | The artifact was readable through the shared-artifact tools and its source was compared with screenshots of the running app. It was not rendered side by side. Open: desktop Plan column order (kept deliberately), one primary action per planned row, labelled mobile search bar. Prototype-only features (day timeline pane, estimates, blocks, saved views, drag-and-drop) are out of scope. |
+| Mobile Plan layout                    | done            | resolved                                         | Day navigator, one seven-day strip, Planned and Backlog views (`?view=backlog`), Filters on demand, deadlines in the Planned view, one action per row, labelled overdue chip. Desktop function unchanged.                                                                                                                                                                                        |
+| Mobile Today and Inbox rows           | done            | resolved                                         | Complete stays beside the title, so six rows fit at 390 px.                                                                                                                                                                                                                                                                                                                                      |
+| Modal and inspector focus             | done, automated | resolved for automated checks                    | Mobile sheet has `aria-modal`. Focus moves into the sheet; Escape closes it. Background is isolated by `inert` on the header, nav, aside and sections, confirmed in the DOM.                                                                                                                                                                                                                     |
+| Reduced motion from first render      | done, automated | resolved for automated checks                    | `--motion-enter` is `0s` with a reduced-motion profile.                                                                                                                                                                                                                                                                                                                                          |
+| Accessible names                      | done, automated | resolved for automated checks                    | No unnamed buttons, links or form controls on Today, Plan, Tasks, Projects, Notes or Calendar (desktop).                                                                                                                                                                                                                                                                                         |
+| Screen reader interaction             | not performed   | release-blocking, manual                         | Requires manual acceptance with a screen reader on desktop and mobile. Not claimed as passed.                                                                                                                                                                                                                                                                                                    |
+| Keyboard parity                       | partial         | release-blocking, manual                         | Covered by the suite's keyboard checks; no manual keyboard audit beyond them.                                                                                                                                                                                                                                                                                                                    |
+| Interaction evidence                  | done            | resolved                                         | `/mnt/project-files/v5-phase-gh/interaction/` (today, plan, inspector open and closed, projects, notes, calendar, palette with contextual actions, capture, mobile sheet and Plan; light and dark).                                                                                                                                                                                              |
+| Seeder safety                         | done            | resolved                                         | The seeder runs only on a loopback database named `personalhub_visual…` or `personalhub_test…`, with the confirmation repeating that name. Refuses production.                                                                                                                                                                                                                                   |
+| Browser suite as release verification | done locally    | resolved locally; CI wiring is an owner decision | `scripts/workbench-release-gate.sh` runs the seeded suite on a disposable database. It is not yet a CI job: adding it means a Postgres service and about ten minutes on every pull request.                                                                                                                                                                                                      |
+
+### Final gate results on b5cbdad (stacked head of PR 37)
+
+- Workbench browser suite: 91 of 91, run on a freshly seeded disposable database against a production build with the flag on.
+- Unit tests: 401 of 401. Typecheck, lint and prettier pass.
+- Integration: 14 files, 130 tests pass, on a guarded disposable test database.
+- Infrastructure helper tests: 191 pass.
+- MCP adapter: 41 tests pass, typecheck passes, production audit passes.
+- Overflow at 320, 390, 768, 1024, 1280 and 1440 px, light and dark: 0 px on Today, Plan, Tasks and Timeline (earlier run), and on Plan with Filters open.
+
+### Remaining release blockers
+
+1. Manual screen reader and keyboard acceptance (owner or QA).
+2. Desktop artifact differences: column order, planned-row actions, mobile search bar.
+3. CI wiring of the release gate script (owner decision).
+
+### Deferred
+
+Drag-and-drop in Plan, estimates, time blocks, saved views, calendar read-back, undo for assignment planning (toast has no undo for assignments yet), and planning for overdue assignment rows.
