@@ -1,0 +1,84 @@
+name: Workbench release gate
+
+# Path-filtered on pull requests; always full on pushes to the v5 integration
+# branch. It never runs on main, so it cannot change the production deploy path.
+on:
+  pull_request:
+    paths:
+      - "app/**"
+      - "components/**"
+      - "features/**"
+      - "lib/**"
+      - "prisma/**"
+      - "scripts/**"
+      - "tests/**"
+      - "package.json"
+      - "package-lock.json"
+      - ".github/workflows/workbench-release-gate.yml"
+  push:
+    branches:
+      - claude/v5-integration
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: workbench-release-gate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  workbench-release-gate:
+    name: Workbench release gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+
+    # A disposable PostgreSQL service on the runner. Its password is only for this
+    # throwaway container, and the gate refuses any database that is not named
+    # personalhub_visual or personalhub_test on loopback.
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: personalhub
+          POSTGRES_PASSWORD: ci-disposable-only
+          POSTGRES_DB: personalhub_visual
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U personalhub -d personalhub_visual"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+
+    steps:
+      # Actions are pinned to immutable upstream commit SHAs, as in ci.yml.
+      - name: Check out the exact source revision
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install the reviewed Playwright browser
+        run: npx playwright install --with-deps chromium
+
+      - name: Generate a per-run owner password
+        run: |
+          set -eu
+          owner="$(openssl rand -hex 24)"
+          echo "::add-mask::${owner}"
+          echo "PERSONALHUB_GATE_OWNER_PASSWORD=${owner}" >> "$GITHUB_ENV"
+
+      - name: Run the Workbench release gate
+        env:
+          PERSONALHUB_GATE_DATABASE_URL: postgresql://personalhub:ci-disposable-only@127.0.0.1:5432/personalhub_visual?schema=public
+          PERSONALHUB_GATE_LOG: ${{ runner.temp }}/workbench-gate-server.log
+        run: sh scripts/workbench-release-gate.sh
