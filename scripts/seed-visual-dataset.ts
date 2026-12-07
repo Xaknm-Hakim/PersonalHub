@@ -1,14 +1,46 @@
 // Replaces the local database's planning rows with one deterministic, realistic
 // synthetic dataset for visual evaluation and browser checks. It never reads
 // real records, and it refuses to run unless told the target is disposable:
-//   PERSONALHUB_SEED_CONFIRM=disposable-visual-dataset npx tsx scripts/seed-visual-dataset.ts
+//   PERSONALHUB_DATABASE_URL=postgresql://...@127.0.0.1:5432/personalhub_visual?schema=public \
+//   PERSONALHUB_SEED_CONFIRM=disposable-visual-dataset:personalhub_visual npx tsx scripts/seed-visual-dataset.ts
 // It keeps the owner, sessions, tokens and integrations untouched.
 import { PrismaClient } from "@prisma/client";
 
-if (process.env.PERSONALHUB_SEED_CONFIRM !== "disposable-visual-dataset")
-  throw new Error(
-    "Refusing to replace planning rows: set PERSONALHUB_SEED_CONFIRM=disposable-visual-dataset on a disposable database."
-  );
+// Safety guard: the seeder deletes planning rows, so it runs only when the
+// target is a loopback PostgreSQL database whose name is explicitly disposable
+// (personalhub_visual... or personalhub_test...), and the confirmation repeats
+// that exact database name. Anything else, including production, is refused.
+function assertDisposableTarget() {
+  if (process.env.NODE_ENV === "production")
+    throw new Error("Refusing to seed: NODE_ENV is production.");
+  const raw = process.env.PERSONALHUB_DATABASE_URL;
+  if (!raw)
+    throw new Error("Refusing to seed: PERSONALHUB_DATABASE_URL is not set.");
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new Error(
+      "Refusing to seed: PERSONALHUB_DATABASE_URL is not a valid URL."
+    );
+  }
+  const name = url.pathname.slice(1);
+  if (
+    !["postgres:", "postgresql:"].includes(url.protocol) ||
+    !["localhost", "127.0.0.1", "[::1]"].includes(url.hostname) ||
+    !/^personalhub_(visual|test)[a-z0-9_]*$/.test(name)
+  )
+    throw new Error(
+      `Refusing to seed: "${name}" on ${url.hostname} is not an explicitly disposable local database.`
+    );
+  if (
+    process.env.PERSONALHUB_SEED_CONFIRM !== `disposable-visual-dataset:${name}`
+  )
+    throw new Error(
+      `Refusing to seed: set PERSONALHUB_SEED_CONFIRM=disposable-visual-dataset:${name} to confirm.`
+    );
+}
+assertDisposableTarget();
 
 // Every date is an offset from one base day. By default the base is today in
 // UTC (the app runs with PERSONALHUB_TIME_ZONE=UTC), so overdue and upcoming
