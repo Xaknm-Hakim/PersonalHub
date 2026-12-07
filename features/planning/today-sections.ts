@@ -26,6 +26,8 @@ export type TodayRow = {
   deadline: string | null;
   /** Only open tasks can be completed from the Workbench in this phase. */
   completableTask: boolean;
+  /** Open assignments can be marked complete from Today. */
+  completableAssignment: boolean;
 };
 
 export type TodaySections = {
@@ -46,7 +48,8 @@ const fromTask = (row: TodayTaskRow): TodayRow => ({
   href: `/tasks?edit=${row.id}`,
   planned: row.startDate,
   deadline: row.dueDate,
-  completableTask: true
+  completableTask: true,
+  completableAssignment: false
 });
 
 const fromItem = (item: PlanningItem): TodayRow => ({
@@ -59,7 +62,8 @@ const fromItem = (item: PlanningItem): TodayRow => ({
   href: item.href,
   planned: item.startDate,
   deadline: item.date,
-  completableTask: item.entity === "task" && !item.closed
+  completableTask: item.entity === "task" && !item.closed,
+  completableAssignment: item.entity === "assignment" && !item.closed
 });
 
 /**

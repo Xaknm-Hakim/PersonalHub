@@ -5,6 +5,7 @@ import { ValidationError } from "@/lib/domain/dates";
 import { mutationSuccess, type MutationResult } from "@/lib/mutations";
 import { requireOwnerAction } from "@/lib/auth/web-session";
 import {
+  completeAssignment,
   createAssignment,
   deleteAssignment,
   type AssignmentInput,
@@ -61,6 +62,22 @@ export async function updateAssignmentAction(
     return mutationSuccess("Assignment saved.");
   } catch (error) {
     return fail(error);
+  }
+}
+export async function completeAssignmentAction(
+  form: FormData
+): Promise<MutationResult> {
+  await requireOwnerAction();
+  try {
+    if (!(await completeAssignment(value(form, "id"))))
+      return { ok: false, message: "This assignment no longer exists." };
+    revalidateWorkspace();
+    return mutationSuccess("Assignment completed.");
+  } catch {
+    return {
+      ok: false,
+      message: "Could not complete this assignment. Please try again."
+    };
   }
 }
 export async function deleteAssignmentAction(

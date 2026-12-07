@@ -1,8 +1,9 @@
 import Link from "next/link";
-import { completeTaskAction } from "@/app/tasks/actions";
+import { completeAssignmentAction } from "@/features/assignments/actions";
 import { MutationForm } from "@/components/mutation-form";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { CompleteTaskButton } from "@/components/workbench/complete-task-button";
 import { formatDate, priorityClass } from "@/lib/utils";
 
 export type WorkbenchRowData = {
@@ -16,6 +17,7 @@ export type WorkbenchRowData = {
   deadline?: string | null;
   kind?: string;
   completableTask?: boolean;
+  completableAssignment?: boolean;
   overdue?: boolean;
 };
 
@@ -48,7 +50,10 @@ export function WorkbenchRow({ row }: { row: WorkbenchRowData }) {
         <Badge className={priorityClass(row.priority)}>{row.priority}</Badge>
       )}
       {row.completableTask && (
-        <MutationForm action={completeTaskAction} className="shrink-0">
+        <CompleteTaskButton id={row.id} title={row.title} />
+      )}
+      {row.completableAssignment && (
+        <MutationForm action={completeAssignmentAction} className="shrink-0">
           <input type="hidden" name="id" value={row.id} />
           <Button
             type="submit"
