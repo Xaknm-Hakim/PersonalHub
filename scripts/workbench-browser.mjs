@@ -1196,29 +1196,52 @@ if (baseURL) {
     "plan: a task planned and due on the same day is shown once, and a split task shows on each day",
     async () => {
       const { context, page } = await signIn(baseURL, desktop);
-      await page.goto(`${baseURL}/planning?date=2026-12-08`);
+      // Self-contained: this check creates its own rows with run-unique titles,
+      // so it does not depend on sample data changed by earlier runs.
+      const stamp = Date.now();
+      const same = `Plan same ${stamp}`;
+      const split = `Plan split ${stamp}`;
+      const create = async (title, startDate, dueDate) => {
+        await page.goto(`${baseURL}/tasks?new=1`);
+        await inspector(page).waitFor({ timeout: 15000 });
+        await taskField(page, "title").fill(title);
+        // Dates live in the collapsed "Advanced details" section of a new task.
+        await inspector(page).getByText("Advanced details").click();
+        await taskField(page, "startDate").fill(startDate);
+        await taskField(page, "dueDate").fill(dueDate);
+        await inspector(page)
+          .getByRole("button", { name: "Create task" })
+          .click();
+        await page
+          .getByText(title, { exact: true })
+          .first()
+          .waitFor({ timeout: 15000 });
+      };
+      await create(same, "2031-03-04", "2031-03-04");
+      await create(split, "2031-03-04", "2031-03-10");
+
+      await page.goto(`${baseURL}/planning?date=2031-03-04`);
       assert.equal(
         await page
-          .getByRole("link", { name: /Open Sample: submit expense form/ })
+          .getByRole("link", { name: new RegExp(`Open ${same}`) })
           .count(),
         1
       );
       assert.match(
-        await planRow(page, "submit expense form").innerText(),
+        await planRow(page, same).innerText(),
         /Planned and due this day/
       );
-      // Planned on the 8th, due on the 14th.
       assert.ok(
         (await page
           .locator("section[aria-labelledby='plan-planned']")
-          .getByText("Sample: draft essay")
+          .getByText(split)
           .count()) > 0
       );
-      await page.goto(`${baseURL}/planning?date=2026-12-14`);
+      await page.goto(`${baseURL}/planning?date=2031-03-10`);
       assert.ok(
         (await page
           .locator("section[aria-labelledby='plan-deadlines']")
-          .getByText("Sample: draft essay")
+          .getByText(split)
           .count()) > 0
       );
       await context.close();

@@ -117,11 +117,22 @@ export async function createTask(input: unknown) {
     });
   });
 }
+/**
+ * Takes a row lock on the task for the rest of the transaction. Date edits and
+ * planning both read the start and due dates before they write, so they must
+ * run one after the other, or a plan could land between an edit's check and
+ * its write and leave the start date after the deadline.
+ */
+export async function lockTask(tx: Prisma.TransactionClient, safeId: string) {
+  await tx.$queryRaw`SELECT id FROM "Task" WHERE id = ${safeId} FOR UPDATE`;
+}
+
 async function updateTaskIn(
   tx: Prisma.TransactionClient,
   safeId: string,
   patch: ReturnType<typeof normalize>
 ) {
+  await lockTask(tx, safeId);
   const existing = await tx.task.findUnique({ where: { id: safeId } });
   if (!existing) return null;
   const startDate =

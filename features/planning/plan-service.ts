@@ -1,7 +1,7 @@
 import { prisma } from "@/lib/prisma";
 import { dateOnly, parseDateOnly } from "@/lib/domain/dates";
 import { id, parse } from "@/lib/domain/validation";
-import { editUndoRecord } from "@/features/tasks/service";
+import { editUndoRecord, lockTask } from "@/features/tasks/service";
 import type { UndoRecord } from "@/lib/undo";
 import { checkPlan } from "./desk";
 
@@ -16,7 +16,7 @@ export type PlanOutcome =
     }
   | {
       ok: false;
-      code: "closed" | "after_deadline";
+      code: "closed" | "after_deadline" | "conflict";
       title: string;
       message: string;
     }
@@ -38,6 +38,7 @@ export async function planTask(
     ? dateOnly(parseDateOnly(targetValue, "startDate"))
     : null;
   return prisma.$transaction(async (tx) => {
+    await lockTask(tx, taskId);
     const existing = await tx.task.findUnique({ where: { id: taskId } });
     if (!existing) return null;
     const current = {
@@ -61,10 +62,26 @@ export async function planTask(
         to: target,
         undo: null
       };
-    const item = await tx.task.update({
-      where: { id: taskId },
+    // The write repeats every value the check relied on. If the status or the
+    // deadline changed after the read, nothing is written and the user is told to retry.
+    const written = await tx.task.updateMany({
+      where: {
+        id: taskId,
+        status: existing.status,
+        startDate: existing.startDate,
+        dueDate: existing.dueDate
+      },
       data: { startDate: target ? parseDateOnly(target, "startDate") : null }
     });
+    if (written.count !== 1)
+      return {
+        ok: false as const,
+        code: "conflict" as const,
+        title: existing.title,
+        message:
+          "This task changed while you were planning it, so nothing was changed. Try again."
+      };
+    const item = await tx.task.findUniqueOrThrow({ where: { id: taskId } });
     return {
       ok: true as const,
       title: item.title,

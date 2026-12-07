@@ -119,6 +119,69 @@ describe("an invalid reschedule is refused", () => {
   });
 });
 
+describe("planning under concurrent deadline changes", () => {
+  it("never leaves a start date after the deadline when plans and deadline edits race", async () => {
+    const { updateTask } = await import("@/features/tasks/service");
+    for (let round = 0; round < 15; round += 1) {
+      const task = await prisma.task.create({
+        data: {
+          title: `Race ${round}`,
+          status: "todo",
+          startDate: d("2031-01-05"),
+          dueDate: d("2031-01-20")
+        }
+      });
+      const plans = Array.from({ length: 3 }, (_, i) =>
+        planTask(task.id, `2031-01-${String(10 + i).padStart(2, "0")}`)
+      );
+      const edits = [
+        updateTask(task.id, {
+          dueDate: "2031-01-08",
+          status: "todo",
+          priority: "medium",
+          title: `Race ${round}`
+        }).catch(() => null)
+      ];
+      const outcomes = await Promise.allSettled([...plans, ...edits]);
+      const row = await prisma.task.findUniqueOrThrow({
+        where: { id: task.id }
+      });
+      if (row.startDate && row.dueDate)
+        expect(row.startDate.getTime()).toBeLessThanOrEqual(
+          row.dueDate.getTime()
+        );
+      for (const outcome of outcomes.slice(0, 3)) {
+        const value =
+          outcome.status === "fulfilled"
+            ? (outcome.value as { ok?: boolean; code?: string } | null)
+            : null;
+        if (value && value.ok === false)
+          expect(["after_deadline", "conflict"]).toContain(value.code);
+      }
+    }
+  });
+
+  it("refuses a plan whose deadline was moved earlier before the write, with conflict or refusal", async () => {
+    const task = await prisma.task.create({
+      data: {
+        title: "Moved",
+        status: "todo",
+        startDate: null,
+        dueDate: d("2031-02-01")
+      }
+    });
+    await prisma.task.update({
+      where: { id: task.id },
+      data: { dueDate: d("2031-01-15") }
+    });
+    const result = await planTask(task.id, "2031-01-20");
+    expect(result?.ok).toBe(false);
+    expect(result && result.ok === false && result.code).toBe("after_deadline");
+    const current = await row(task.id);
+    expect(current.startDate).toBeNull();
+  });
+});
+
 describe("undo of a planning change", () => {
   it("restores the earlier start date and leaves the deadline", async () => {
     await prisma.task.create({

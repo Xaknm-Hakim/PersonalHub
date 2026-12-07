@@ -80,7 +80,9 @@ describe("persisted task undo", () => {
   });
 
   it("reports a tag change as not restorable", async () => {
-    const tag = await prisma.tag.create({ data: { name: "undo-tag" } });
+    const tag = await prisma.tag.create({
+      data: { name: `undo-tag-${Date.now()}-${Math.random()}` }
+    });
     const task = await createTask({ title: "Tagged", status: "todo" });
     const result = await updateTaskWithUndo(task.id, {
       title: "Tagged",
