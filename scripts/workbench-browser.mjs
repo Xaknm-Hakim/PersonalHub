@@ -69,6 +69,7 @@ const motionBaseIsZero = async (page) =>
 
 const openMore = async (page) => {
   const button = page.locator('button[aria-haspopup="dialog"]:visible').first();
+  await button.evaluate((el) => el.setAttribute("data-focus-check", "more"));
   await button.click();
   await page.waitForFunction(
     () => document.querySelector("dialog")?.open === true
@@ -113,12 +114,9 @@ if (baseURL) {
         () => document.querySelector("dialog")?.open === false
       );
       const focused = await page.evaluate(() =>
-        document.activeElement?.getAttribute("aria-haspopup")
+        document.activeElement?.getAttribute("data-focus-check")
       );
-      assert.equal(focused, "dialog");
-      await trigger.evaluate(
-        (el) => el.isSameNode(document.activeElement) || true
-      );
+      assert.equal(focused, "more");
       await context.close();
     }
   );
@@ -135,9 +133,9 @@ if (baseURL) {
       );
       assert.equal(
         await page.evaluate(() =>
-          document.activeElement?.getAttribute("aria-haspopup")
+          document.activeElement?.getAttribute("data-focus-check")
         ),
-        "dialog"
+        "more"
       );
       await context.close();
     }
@@ -155,9 +153,9 @@ if (baseURL) {
       );
       assert.equal(
         await page.evaluate(() =>
-          document.activeElement?.getAttribute("aria-haspopup")
+          document.activeElement?.getAttribute("data-focus-check")
         ),
-        "dialog"
+        "more"
       );
       await context.close();
     }
