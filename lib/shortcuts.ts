@@ -1,4 +1,5 @@
-import { captureHref, navItems } from "@/lib/navigation";
+import { buildPaletteRegistry } from "@/lib/command-registry";
+import { captureHref } from "@/lib/navigation";
 
 /** Browser preference that turns single-key shortcuts on. Off by default. */
 export const singleKeyPreferenceKey = "personalhub-single-key-shortcuts";
@@ -93,32 +94,7 @@ export function singleKeyDestination(key: string): string | undefined {
 }
 
 export function paletteCommands(singleKeyOn: boolean): PaletteCommand[] {
-  const hints: Record<string, string> = {
-    "/": "d",
-    "/tasks": "t"
-  };
-  const navCommands: PaletteCommand[] = navItems.map((item) => ({
-    id: `go:${item.href}`,
-    label: `Go to ${item.label}`,
-    href: item.href,
-    hint: singleKeyOn ? hints[item.href] : undefined
-  }));
-  return [
-    ...navCommands,
-    {
-      id: "capture",
-      label: "Capture a task",
-      href: captureHref,
-      hint: singleKeyOn ? "c" : undefined
-    },
-    {
-      id: "single-key",
-      label: singleKeyOn
-        ? "Turn single-key shortcuts off"
-        : "Turn single-key shortcuts on",
-      action: "toggle-single-key"
-    }
-  ];
+  return buildPaletteRegistry(singleKeyOn).list();
 }
 
 export function filterCommands(
