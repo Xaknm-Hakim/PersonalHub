@@ -49,8 +49,43 @@ export const primaryDestinations: readonly WorkbenchDestination[] = [
   { href: "/calendar", label: "Calendar", icon: "calendar", temporary: false }
 ];
 
+/** Desktop More dialog: destinations that are not in the rail. Timeline stays reachable here while Plan is temporary. */
 export const moreDestinations: readonly WorkbenchDestination[] = [
   { href: "/tasks", label: "Tasks", icon: "tasks", temporary: false },
+  { href: "/timeline", label: "Timeline", icon: "plan", temporary: false },
+  {
+    href: "/assignments",
+    label: "Assignments",
+    icon: "assignments",
+    temporary: false
+  },
+  { href: "/tags", label: "Tags", icon: "tags", temporary: false },
+  { href: "/settings", label: "Settings", icon: "settings", temporary: false }
+];
+
+/**
+ * Mobile More sheet: every workspace that is not on the fixed bottom bar, so
+ * each module is reachable on a phone without the command palette. Tasks,
+ * Today and Calendar stay on the bar and are not repeated here.
+ */
+export const mobileMoreDestinations: readonly WorkbenchDestination[] = [
+  {
+    href: "/tasks",
+    label: "Inbox",
+    icon: "inbox",
+    temporary: true,
+    replacedIn: "Phase C"
+  },
+  {
+    href: "/timeline",
+    label: "Plan",
+    icon: "plan",
+    temporary: true,
+    replacedIn: "Phase E"
+  },
+  { href: "/projects", label: "Projects", icon: "projects", temporary: false },
+  { href: "/notes", label: "Notes", icon: "notes", temporary: false },
+  { href: "/timeline", label: "Timeline", icon: "plan", temporary: false },
   {
     href: "/assignments",
     label: "Assignments",
@@ -75,20 +110,42 @@ export const mobileBar: readonly MobileBarEntry[] = [
 ];
 
 /**
- * Two destinations share /tasks (Inbox and Tasks). On /tasks the rail marks
- * Inbox only, and More marks Tasks, so exactly one rail item is current.
+ * Index of the single item that represents the current page within one list,
+ * or -1. "/" matches only itself. Other routes match their section and its
+ * children, and the longest match wins, so ties (two items on one route) go to
+ * the first listed item. Only this one item is marked current.
  */
-export function activeDestination(
+export function currentItemIndex(
   pathname: string,
-  destinations: readonly WorkbenchDestination[]
-): WorkbenchDestination | undefined {
-  return destinations.find((item) => isActiveRoute(pathname, item.href));
+  items: readonly { href: string }[]
+): number {
+  let best = -1;
+  let bestLength = -1;
+  items.forEach((item, index) => {
+    if (!isActiveRoute(pathname, item.href)) return;
+    if (item.href.length > bestLength) {
+      best = index;
+      bestLength = item.href.length;
+    }
+  });
+  return best;
 }
 
-export function isMoreActive(pathname: string): boolean {
+/** True when the rail already marks a destination, so the desktop More list marks none. */
+export function railOwnsPage(pathname: string): boolean {
+  return currentItemIndex(pathname, primaryDestinations) !== -1;
+}
+
+/** Mobile: the More button is current only when no bottom-bar link represents the page. */
+export function mobileMoreOwnsPage(pathname: string): boolean {
+  const barLinks = mobileBar.flatMap((entry) =>
+    entry.kind === "link" || entry.kind === "capture"
+      ? [{ href: entry.href }]
+      : []
+  );
   return (
-    !activeDestination(pathname, primaryDestinations) &&
-    moreDestinations.some((item) => isActiveRoute(pathname, item.href))
+    currentItemIndex(pathname, barLinks) === -1 &&
+    currentItemIndex(pathname, mobileMoreDestinations) !== -1
   );
 }
 

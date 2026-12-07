@@ -30,13 +30,17 @@ import {
   parseMotionPreference,
   type MotionPreference
 } from "@/lib/motion";
-import { captureHref, isActiveRoute } from "@/lib/navigation";
+import { captureHref } from "@/lib/navigation";
 import {
-  isMoreActive,
+  currentItemIndex,
+  mobileMoreDestinations,
+  mobileMoreOwnsPage,
+  railOwnsPage,
   mobileBar,
   moreDestinations,
   motionStorageKey,
   primaryDestinations,
+  type MobileBarEntry,
   type WorkbenchDestination,
   type WorkbenchIconName
 } from "@/lib/workbench-nav";
@@ -150,6 +154,38 @@ function RailLink({
   );
 }
 
+function MoreLink({
+  item,
+  current,
+  onNavigate
+}: {
+  item: WorkbenchDestination;
+  current: boolean;
+  onNavigate: () => void;
+}) {
+  const Icon = icons[item.icon];
+  return (
+    <li className="min-w-0">
+      <Link
+        href={item.href}
+        onClick={onNavigate}
+        aria-current={current ? "page" : undefined}
+        title={item.temporary ? `${item.label} (temporary view)` : item.label}
+        className={cn(
+          "flex min-h-12 items-center gap-3 rounded-md px-3 py-2 text-sm font-medium",
+          focusRing,
+          current
+            ? "bg-accent text-accent-foreground"
+            : "text-foreground hover:bg-muted"
+        )}
+      >
+        <Icon className="h-5 w-5 shrink-0" aria-hidden="true" />
+        <span className="min-w-0 truncate">{item.label}</span>
+      </Link>
+    </li>
+  );
+}
+
 function MoreDialog({
   dialogRef,
   pathname,
@@ -159,6 +195,12 @@ function MoreDialog({
   pathname: string;
   onClose: () => void;
 }) {
+  // Each list marks at most one current item. On desktop the rail owns the page
+  // when it has a match, so More marks nothing.
+  const desktopCurrent = railOwnsPage(pathname)
+    ? -1
+    : currentItemIndex(pathname, moreDestinations);
+  const mobileCurrent = currentItemIndex(pathname, mobileMoreDestinations);
   return (
     <dialog
       ref={dialogRef}
@@ -166,9 +208,9 @@ function MoreDialog({
       onClick={(event) => {
         if (event.target === event.currentTarget) onClose();
       }}
-      className="fixed inset-x-0 bottom-0 top-auto m-0 w-full max-w-none rounded-t-xl border-x-0 border-b-0 border-t bg-card p-0 text-card-foreground shadow-lg backdrop:bg-black/40 lg:inset-y-auto lg:bottom-4 lg:left-[84px] lg:right-auto lg:w-80 lg:rounded-xl lg:border"
+      className="fixed inset-x-0 bottom-0 top-auto m-0 w-full max-w-none rounded-t-xl border-x-0 border-b-0 border-t bg-card p-0 text-card-foreground shadow-lg backdrop:bg-black/40 lg:inset-y-auto lg:bottom-4 lg:left-[84px] lg:right-auto lg:w-72 lg:rounded-xl lg:border"
     >
-      <div className="pb-[env(safe-area-inset-bottom)]">
+      <div className="max-h-[80vh] overflow-y-auto pb-[env(safe-area-inset-bottom)]">
         <div className="flex items-center justify-between border-b px-4 py-3">
           <h2
             id="workbench-more-title"
@@ -187,30 +229,25 @@ function MoreDialog({
             Close
           </button>
         </div>
-        <ul className="grid grid-cols-2 gap-1 p-3">
-          {moreDestinations.map((item) => {
-            const Icon = icons[item.icon];
-            const active = isActiveRoute(pathname, item.href);
-            return (
-              <li key={item.href} className="min-w-0">
-                <Link
-                  href={item.href}
-                  onClick={onClose}
-                  aria-current={active ? "page" : undefined}
-                  className={cn(
-                    "flex min-h-12 items-center gap-3 rounded-md px-3 py-2 text-sm font-medium",
-                    focusRing,
-                    active
-                      ? "bg-accent text-accent-foreground"
-                      : "text-foreground hover:bg-muted"
-                  )}
-                >
-                  <Icon className="h-5 w-5 shrink-0" aria-hidden="true" />
-                  <span className="min-w-0 truncate">{item.label}</span>
-                </Link>
-              </li>
-            );
-          })}
+        <ul className="grid grid-cols-2 gap-1 p-3 lg:hidden">
+          {mobileMoreDestinations.map((item, index) => (
+            <MoreLink
+              key={`${item.href}-${item.label}`}
+              item={item}
+              current={index === mobileCurrent}
+              onNavigate={onClose}
+            />
+          ))}
+        </ul>
+        <ul className="hidden gap-1 p-3 lg:grid">
+          {moreDestinations.map((item, index) => (
+            <MoreLink
+              key={`${item.href}-${item.label}`}
+              item={item}
+              current={index === desktopCurrent}
+              onNavigate={onClose}
+            />
+          ))}
         </ul>
         <div className="space-y-3 border-t p-3">
           <MotionControl />
@@ -248,18 +285,42 @@ export function WorkbenchShell({
 }) {
   const pathname = usePathname();
   const dialogRef = React.useRef<HTMLDialogElement>(null);
-  const moreActive = isMoreActive(pathname);
-  // On /tasks both Inbox and Tasks match; only the first primary match is current.
-  const currentPrimary = primaryDestinations.find((item) =>
-    isActiveRoute(pathname, item.href)
+  const triggerRef = React.useRef<HTMLElement | null>(null);
+  const primaryIndex = currentItemIndex(pathname, primaryDestinations);
+  const currentPrimary = primaryDestinations[primaryIndex];
+  const desktopMoreActive =
+    !railOwnsPage(pathname) &&
+    currentItemIndex(pathname, moreDestinations) !== -1;
+  const barLinks = mobileBar.filter(
+    (entry): entry is Extract<MobileBarEntry, { kind: "link" }> =>
+      entry.kind === "link"
   );
+  const currentBarLink = barLinks[currentItemIndex(pathname, barLinks)];
+  const mobileMoreActive = mobileMoreOwnsPage(pathname);
 
   React.useEffect(() => {
     applyMotion(parseMotionPreference(readPreference(motionStorageKey)));
   }, []);
 
-  const openMore = () => dialogRef.current?.showModal();
+  const openMore = () => {
+    triggerRef.current = document.activeElement as HTMLElement | null;
+    dialogRef.current?.showModal();
+  };
   const closeMore = () => dialogRef.current?.close();
+
+  // Every close path (Close button, backdrop, Escape, navigation) fires the
+  // dialog's close event, so focus returns to the control that opened it here.
+  React.useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    const restoreFocus = () => {
+      const trigger = triggerRef.current;
+      triggerRef.current = null;
+      if (trigger && document.contains(trigger)) trigger.focus();
+    };
+    dialog.addEventListener("close", restoreFocus);
+    return () => dialog.removeEventListener("close", restoreFocus);
+  }, []);
 
   const onCapture = (event: React.MouseEvent) => {
     if (pathname !== "/tasks") return;
@@ -317,11 +378,11 @@ export function WorkbenchShell({
             type="button"
             onClick={openMore}
             aria-haspopup="dialog"
-            aria-current={moreActive ? "true" : undefined}
+            aria-current={desktopMoreActive ? "true" : undefined}
             className={cn(
               "flex min-h-12 w-14 flex-col items-center justify-center gap-0.5 rounded-lg px-1 text-[11px] font-medium",
               focusRing,
-              moreActive
+              desktopMoreActive
                 ? "bg-accent text-accent-foreground"
                 : "text-muted-foreground hover:bg-muted hover:text-foreground"
             )}
@@ -405,11 +466,11 @@ export function WorkbenchShell({
                     type="button"
                     onClick={openMore}
                     aria-haspopup="dialog"
-                    aria-current={moreActive ? "true" : undefined}
+                    aria-current={mobileMoreActive ? "true" : undefined}
                     className={cn(
                       "flex min-h-14 min-w-14 flex-1 flex-col items-center justify-center gap-0.5 rounded-md px-1 text-xs font-medium",
                       focusRing,
-                      moreActive
+                      mobileMoreActive
                         ? "text-primary"
                         : "text-muted-foreground hover:text-foreground"
                     )}
@@ -421,7 +482,7 @@ export function WorkbenchShell({
               );
             }
             const Icon = icons[entry.icon];
-            const active = isActiveRoute(pathname, entry.href);
+            const active = entry === currentBarLink;
             return (
               <li key={entry.href} className="flex">
                 <Link
