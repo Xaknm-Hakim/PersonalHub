@@ -38,6 +38,8 @@ import { parseDay } from "@/lib/calendar-view";
 import { dateOnly } from "@/lib/domain/dates";
 import { priorities, taskStatuses } from "@/lib/constants";
 import { isClosed } from "@/lib/domain/status";
+import { workbenchEnabled } from "@/lib/workbench";
+import { WorkbenchTaskList } from "@/components/workbench/workbench-task-list";
 import {
   formatDate,
   isBeforeToday,
@@ -268,6 +270,12 @@ export default async function TasksPage({
                     ? "No tasks match these filters. Reset filters to see everything."
                     : "Capture a task to get started."
                 }
+              />
+            ) : workbenchEnabled() ? (
+              <WorkbenchTaskList
+                tasks={tasks}
+                editingId={editing?.id}
+                hrefFor={(id) => tasksHref(filters, { edit: id })}
               />
             ) : (
               <div className="divide-y rounded-xl border bg-card">

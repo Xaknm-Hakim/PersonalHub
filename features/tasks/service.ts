@@ -176,9 +176,7 @@ export async function completeTask(idValue: string) {
  * so the "before" values are never supplied by the browser. An already closed
  * task is returned without a record, because there is nothing to undo.
  */
-export async function completeTaskWithUndo(
-  idValue: string
-): Promise<{
+export async function completeTaskWithUndo(idValue: string): Promise<{
   item: Awaited<ReturnType<typeof completeTask>>;
   undo: UndoRecord | null;
 } | null> {
