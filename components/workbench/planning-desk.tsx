@@ -1,6 +1,11 @@
 "use client";
 
-import { CalendarDays } from "lucide-react";
+import {
+  CalendarDays,
+  ChevronLeft,
+  ChevronRight,
+  SlidersHorizontal
+} from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import * as React from "react";
@@ -74,6 +79,10 @@ export function PlanningDesk({
   prevHref,
   nextHref,
   todayHref,
+  view,
+  plannedViewHref,
+  backlogViewHref,
+  activeFilterCount,
   jumpHref,
   newTaskHref,
   strip,
@@ -96,6 +105,11 @@ export function PlanningDesk({
   prevHref: string;
   nextHref: string;
   todayHref: string;
+  /** Phone only: which of Planned or Backlog is shown. Desktop shows both. */
+  view: "planned" | "backlog";
+  plannedViewHref: string;
+  backlogViewHref: string;
+  activeFilterCount: number;
   /** A planning URL whose date is the literal text DATE, replaced by the date control. */
   jumpHref: string;
   newTaskHref: string;
@@ -120,6 +134,10 @@ export function PlanningDesk({
   const [error, setError] = React.useState<string | null>(null);
   const [notice, setNotice] = React.useState<string | null>(null);
   const [, startTransition] = React.useTransition();
+  const router = useRouter();
+  const [filtersOpen, setFiltersOpen] = React.useState(activeFilterCount > 0);
+  const backlogOverdue = backlog.filter((r) => r.overdue).length;
+  const overdueCount = overdue.length + backlogOverdue;
   const plannedRows = [...planned, ...plannedAssignments];
   const assignmentRows: DeskRowView[] = commitments
     .filter((c) => c.entity === "assignment")
@@ -165,16 +183,21 @@ export function PlanningDesk({
         });
       else setNotice(`${result.verb} "${result.title}".`);
       // The moved row leaves its list, so keep keyboard focus in the list it joined.
-      (startDate ? plannedHeading : backlogHeading).current?.focus({
-        preventScroll: true
-      });
+      // On a phone only one of the two lists is shown; focus whichever is visible.
+      const wanted = startDate ? plannedHeading : backlogHeading;
+      const other = startDate ? backlogHeading : plannedHeading;
+      const target =
+        wanted.current && wanted.current.offsetParent !== null
+          ? wanted.current
+          : other.current;
+      target?.focus({ preventScroll: true });
     });
   };
 
   return (
     <div>
-      <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
-        <div className="min-w-0">
+      <div className="mb-3 flex flex-wrap items-end justify-between gap-x-3 gap-y-2 md:mb-4">
+        <div className="min-w-0 max-md:sr-only">
           <h1 className="font-display text-2xl font-medium">Plan</h1>
           <p className="mt-1 break-words text-sm text-muted-foreground">
             <span className="font-medium text-foreground">
@@ -183,12 +206,20 @@ export function PlanningDesk({
             {day === today ? " (today)" : ""}
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex w-full flex-wrap items-center gap-1 md:w-auto md:gap-2">
           <Button asChild variant="outline" className={btn}>
             <Link href={prevHref} scroll={false} aria-label="Previous day">
-              Previous
+              <ChevronLeft className="h-4 w-4 md:hidden" aria-hidden="true" />
+              <span className="max-md:hidden">Previous</span>
             </Link>
           </Button>
+          <p
+            className="min-w-0 flex-1 basis-0 truncate text-center font-display text-lg font-medium md:hidden"
+            aria-hidden="true"
+          >
+            {formatDayShort(day)}
+            {day === today ? " · today" : ""}
+          </p>
           <Button asChild variant="secondary" className={btn}>
             <Link href={todayHref} scroll={false}>
               Today
@@ -196,10 +227,15 @@ export function PlanningDesk({
           </Button>
           <Button asChild variant="outline" className={btn}>
             <Link href={nextHref} scroll={false} aria-label="Next day">
-              Next
+              <ChevronRight className="h-4 w-4 md:hidden" aria-hidden="true" />
+              <span className="max-md:hidden">Next</span>
             </Link>
           </Button>
-          <DateJump day={day} jumpHref={jumpHref} />
+          <div
+            className={cn("max-md:w-full md:block", !filtersOpen && "hidden")}
+          >
+            <DateJump day={day} jumpHref={jumpHref} />
+          </div>
         </div>
       </div>
 
@@ -248,7 +284,71 @@ export function PlanningDesk({
         ))}
       </nav>
 
-      {filters}
+      <div className="mb-3 flex items-center gap-2 md:hidden">
+        <div
+          role="group"
+          aria-label="Planning view"
+          className="flex min-w-0 flex-1 overflow-hidden rounded-lg border"
+        >
+          {(
+            [
+              ["planned", "Planned", plannedRows.length, plannedViewHref],
+              ["backlog", "Backlog", backlogTotal, backlogViewHref]
+            ] as const
+          ).map(([id, label, n, href]) => (
+            <button
+              key={id}
+              type="button"
+              aria-pressed={view === id}
+              onClick={() => router.push(href, { scroll: false })}
+              className={cn(
+                "min-h-11 min-w-0 flex-1 px-2 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                view === id
+                  ? "bg-primary text-primary-foreground"
+                  : "bg-card hover:bg-muted"
+              )}
+            >
+              {label}
+              <span className="ml-1 font-normal opacity-80">{n}</span>
+            </button>
+          ))}
+        </div>
+        <Button
+          type="button"
+          variant="outline"
+          className="min-h-11 shrink-0"
+          aria-expanded={filtersOpen}
+          aria-controls="plan-filters"
+          onClick={() => setFiltersOpen((open) => !open)}
+        >
+          <SlidersHorizontal className="mr-1.5 h-4 w-4" aria-hidden="true" />
+          Filters{activeFilterCount > 0 ? ` (${activeFilterCount})` : ""}
+        </Button>
+      </div>
+      {overdueCount > 0 && (
+        <Link
+          href={
+            overdue.length > 0
+              ? `${plannedViewHref}#plan-overdue`
+              : backlogViewHref
+          }
+          scroll={false}
+          className="mb-3 flex min-h-11 items-center gap-2 rounded-lg border border-l-4 border-destructive bg-card px-3 text-sm font-semibold text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:hidden"
+        >
+          <span>{overdueCount} overdue</span>
+          <span className="font-normal text-muted-foreground">
+            {[
+              overdue.length > 0 ? `${overdue.length} in Planned` : null,
+              backlogOverdue > 0 ? `${backlogOverdue} in Backlog` : null
+            ]
+              .filter(Boolean)
+              .join(", ")}
+          </span>
+        </Link>
+      )}
+      <div id="plan-filters" className={cn(!filtersOpen && "max-md:hidden")}>
+        {filters}
+      </div>
 
       <div role="status" aria-live="polite" className="sr-only">
         {notice}
@@ -279,7 +379,12 @@ export function PlanningDesk({
       )}
 
       <div className="grid gap-6 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
-        <div className="min-w-0 space-y-6">
+        <div
+          className={cn(
+            "min-w-0 space-y-6",
+            view === "backlog" && "max-md:hidden"
+          )}
+        >
           <section aria-labelledby="plan-planned" className="min-w-0">
             <div className="flex flex-wrap items-baseline justify-between gap-2">
               <h2
@@ -299,7 +404,7 @@ export function PlanningDesk({
                 New task for this day
               </Link>
             </div>
-            <p className="mb-2 text-xs text-muted-foreground">
+            <p className="mb-2 text-xs text-muted-foreground max-md:sr-only">
               Work you plan to start on this day (start date). Planning never
               changes a deadline.
             </p>
@@ -331,7 +436,7 @@ export function PlanningDesk({
               Deadlines and commitments
               <Count n={deadlines.length + commitments.length} />
             </h2>
-            <p className="mb-2 text-xs text-muted-foreground">
+            <p className="mb-2 text-xs text-muted-foreground max-md:sr-only">
               A task planned and due on this day is listed once, under Planned.
             </p>
             {deadlines.length + commitments.length === 0 ? (
@@ -379,7 +484,11 @@ export function PlanningDesk({
           </section>
 
           {overdue.length > 0 && (
-            <section aria-labelledby="plan-overdue" className="min-w-0">
+            <section
+              id="plan-overdue-section"
+              aria-labelledby="plan-overdue"
+              className="min-w-0 scroll-mt-4"
+            >
               <h2
                 id="plan-overdue"
                 className="font-display text-lg font-medium"
@@ -387,7 +496,7 @@ export function PlanningDesk({
                 Overdue
                 <Count n={overdue.length} />
               </h2>
-              <p className="mb-2 text-xs text-muted-foreground">
+              <p className="mb-2 text-xs text-muted-foreground max-md:sr-only">
                 Past their deadline and not shown in the backlog. Open one to
                 review its dates.
               </p>
@@ -409,7 +518,10 @@ export function PlanningDesk({
           )}
         </div>
 
-        <section aria-labelledby="plan-backlog" className="min-w-0">
+        <section
+          aria-labelledby="plan-backlog"
+          className={cn("min-w-0", view === "planned" && "max-md:hidden")}
+        >
           <h2
             id="plan-backlog"
             ref={backlogHeading}
@@ -485,7 +597,7 @@ function DateJump({ day, jumpHref }: { day: string; jumpHref: string }) {
   React.useEffect(() => setValue(day), [day]);
   return (
     <form
-      className="flex items-center gap-2"
+      className="flex items-center gap-2 max-md:w-full"
       onSubmit={(event) => {
         event.preventDefault();
         if (/^\d{4}-\d{2}-\d{2}$/.test(value))
@@ -500,7 +612,7 @@ function DateJump({ day, jumpHref }: { day: string; jumpHref: string }) {
         type="date"
         value={value}
         onChange={(event) => setValue(event.target.value)}
-        className="min-h-11 w-40 md:min-h-9"
+        className="min-h-11 w-40 min-w-0 max-md:flex-1 md:min-h-9"
       />
       <Button type="submit" variant="outline" className={btn}>
         Go
@@ -566,7 +678,7 @@ function DeskRow({
         pending && "opacity-60"
       )}
     >
-      <div className="min-w-0 flex-1 basis-56">
+      <div className="min-w-0 flex-1 basis-0 md:basis-56">
         <Link
           href={row.href}
           scroll={false}
@@ -678,6 +790,32 @@ function DeskRow({
           <Button type="submit" size="sm" className={btn} disabled={pending}>
             Set day
           </Button>
+          {mode === "planned" && (
+            <>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className={cn(btn, "md:hidden")}
+                disabled={pending}
+                aria-label={`Move ${row.title} to ${formatDayShort(shiftDayKey(day, -1))}`}
+                onClick={() => act(shiftDayKey(day, -1))}
+              >
+                Day before
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className={cn(btn, "md:hidden")}
+                disabled={pending}
+                aria-label={`Move ${row.title} to ${formatDayShort(shiftDayKey(day, 1))}`}
+                onClick={() => act(shiftDayKey(day, 1))}
+              >
+                Day after
+              </Button>
+            </>
+          )}
           <Button
             type="button"
             size="sm"
@@ -720,7 +858,7 @@ function ReadOnlyRow({
         overdue && "border-l-2 border-l-destructive"
       )}
     >
-      <div className="min-w-0 flex-1 basis-56">
+      <div className="min-w-0 flex-1 basis-0 md:basis-56">
         <Link
           href={href}
           scroll={false}

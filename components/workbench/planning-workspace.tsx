@@ -58,6 +58,8 @@ export async function PlanningWorkspace({ params }: { params: Params }) {
   const view = <T extends { id: string }>(rows: T[]) =>
     rows.map((row) => ({ ...row, href: open(row.id) }));
   const filterCount = [q, priority].filter(Boolean).length;
+  // Phone-only: Planned and Backlog are separate views, addressable as ?view=backlog.
+  const deskView = one(params.view) === "backlog" ? "backlog" : "planned";
   const selection = inspectorSelection(params);
   return (
     <>
@@ -68,6 +70,10 @@ export async function PlanningWorkspace({ params }: { params: Params }) {
           prevHref={withDay(shiftDayKey(day, -1))}
           nextHref={withDay(shiftDayKey(day, 1))}
           todayHref={withDay(today)}
+          view={deskView}
+          plannedViewHref={patchHref(base, context, { view: null })}
+          backlogViewHref={patchHref(base, context, { view: "backlog" })}
+          activeFilterCount={filterCount}
           jumpHref={patchHref(base, context, { date: "DATE" })}
           newTaskHref={newTaskHref(base, context, { start: day })}
           strip={data.strip.map((s) => ({ ...s, href: withDay(s.day) }))}

@@ -1368,6 +1368,7 @@ if (baseURL) {
       await create(split, "2031-03-04", "2031-03-10");
 
       await page.goto(`${baseURL}/planning?date=2031-03-04`);
+      await page.locator("#plan-planned").waitFor();
       assert.equal(
         await page
           .getByRole("link", { name: new RegExp(`Open ${same}`) })
@@ -1454,26 +1455,47 @@ if (baseURL) {
   );
 
   await check(
-    "plan: mobile layout is one column with 44px touch targets and no overflow",
+    "plan: mobile layout has Planned and Backlog views, filters on demand, 44px touch targets and no overflow",
     async () => {
       const { context, page, errors } = await signIn(baseURL, mobile);
       await page.goto(`${baseURL}/planning?date=${dayKey(1)}`);
-      await page.getByRole("heading", { name: "Backlog" }).waitFor();
-      const overflow = await page.evaluate(
-        () =>
-          document.documentElement.scrollWidth -
-          document.documentElement.clientWidth
+      const overflow = () =>
+        page.evaluate(
+          () =>
+            document.documentElement.scrollWidth -
+            document.documentElement.clientWidth
+        );
+      // Planned view is the default: the backlog is not shown.
+      await page.getByRole("heading", { name: /^Planned for/ }).waitFor();
+      assert.equal(await overflow(), 0);
+      assert.equal(await page.locator("#plan-backlog").isVisible(), false);
+      assert.equal(await page.locator("#plan-deadlines").isVisible(), true);
+      const group = page.getByRole("group", { name: "Planning view" });
+      assert.equal(
+        await group
+          .getByRole("button", { name: /^Planned/ })
+          .getAttribute("aria-pressed"),
+        "true"
       );
-      assert.equal(overflow, 0);
+      // Filters are revealed on demand.
+      const search = page.getByLabel("Search tasks");
+      assert.equal(await search.isVisible(), false);
+      await page.getByRole("button", { name: /^Filters/ }).click();
+      assert.equal(await search.isVisible(), true);
+      // The Backlog view is addressable and keeps the day.
+      await group.getByRole("button", { name: /^Backlog/ }).click();
+      await page.waitForURL(
+        (url) => url.searchParams.get("view") === "backlog"
+      );
+      assert.equal(new URL(page.url()).searchParams.get("date"), dayKey(1));
+      await page.getByRole("heading", { name: "Backlog" }).waitFor();
+      assert.equal(await page.locator("#plan-planned").isVisible(), false);
+      assert.equal(await overflow(), 0);
       const plan = await page
         .getByRole("button", { name: /^Plan / })
         .first()
         .boundingBox();
       assert.ok(plan.height >= 44, `plan button height ${plan.height}`);
-      const planned = await page.locator("#plan-planned").boundingBox();
-      const backlog = await page.locator("#plan-backlog").boundingBox();
-      assert.ok(planned.y < backlog.y, "planned work comes before the backlog");
-      assert.ok(Math.abs(planned.x - backlog.x) < 2, "single column");
       assert.deepEqual(errors, []);
       await context.close();
     }
