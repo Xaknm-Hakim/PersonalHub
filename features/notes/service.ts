@@ -107,5 +107,10 @@ export const findNotes = (q?: string, tagId?: string) =>
 export const noteById = (idValue: string) =>
   prisma.note.findUnique({
     where: { id: parse(id, idValue) },
-    include: { tags: true }
+    include: {
+      tags: true,
+      linkedTask: true,
+      linkedAssignment: true,
+      project: true
+    }
   });

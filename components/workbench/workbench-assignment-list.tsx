@@ -1,9 +1,5 @@
 import Link from "next/link";
-import {
-  completeAssignmentAction,
-  deleteAssignmentAction
-} from "@/features/assignments/actions";
-import { DeleteControl } from "@/components/delete-control";
+import { completeAssignmentAction } from "@/features/assignments/actions";
 import { MutationForm } from "@/components/mutation-form";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -28,10 +24,12 @@ export type WorkbenchAssignmentListItem = {
 /** Compact Workbench list for /assignments. Rendered only when the flag is on. */
 export function WorkbenchAssignmentList({
   assignments,
-  editingId
+  editingId,
+  hrefFor
 }: {
   assignments: WorkbenchAssignmentListItem[];
   editingId?: string;
+  hrefFor: (id: string) => string;
 }) {
   return (
     <ul aria-label="Assignments" className="divide-y rounded-xl border bg-card">
@@ -51,7 +49,9 @@ export function WorkbenchAssignmentList({
           >
             <div className="min-w-0 flex-1 basis-56">
               <Link
-                href={`/assignments?edit=${a.id}#editor`}
+                href={hrefFor(a.id)}
+                scroll={false}
+                data-inspector-link={a.id}
                 aria-current={selected ? "true" : undefined}
                 className="block break-words rounded text-sm font-medium hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
@@ -89,7 +89,6 @@ export function WorkbenchAssignmentList({
                 </Button>
               </MutationForm>
             )}
-            <DeleteControl action={deleteAssignmentAction} id={a.id} />
           </li>
         );
       })}

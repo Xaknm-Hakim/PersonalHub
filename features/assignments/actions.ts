@@ -1,8 +1,10 @@
 "use server";
 
 import { revalidateWorkspace } from "@/lib/revalidation";
+import { redirect } from "next/navigation";
 import { ValidationError } from "@/lib/domain/dates";
 import { mutationSuccess, type MutationResult } from "@/lib/mutations";
+import { safeWorkspaceReturn } from "@/lib/workbench-inspector";
 import { requireOwnerAction } from "@/lib/auth/web-session";
 import {
   completeAssignment,
@@ -95,4 +97,19 @@ export async function deleteAssignmentAction(
       message: "Could not delete this assignment. Please try again."
     };
   }
+}
+
+/**
+ * Deletes from the Workbench inspector. On success the server redirects back to
+ * the list the inspector was opened from, so the removed item's ?edit= never
+ * re-renders. Deletion is permanent and confirmed in the browser first.
+ */
+export async function deleteAssignmentFromInspectorAction(
+  form: FormData
+): Promise<MutationResult> {
+  const result = await deleteAssignmentAction(form);
+  if (!result.ok) return result;
+  redirect(
+    safeWorkspaceReturn(String(form.get("returnTo") ?? ""), "/assignments")
+  );
 }

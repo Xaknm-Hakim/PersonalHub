@@ -3,6 +3,7 @@ import { QuickCapture } from "@/components/quick-capture";
 import { ListSection } from "@/components/list-section";
 import { PageHeader } from "@/components/page-header";
 import { Badge } from "@/components/ui/badge";
+import { ReopenTaskButton } from "@/components/workbench/reopen-task-button";
 import {
   WorkbenchSection,
   type WorkbenchRowData
@@ -89,6 +90,43 @@ export async function WorkbenchToday() {
           empty="No open dates in the next seven days."
           rows={s.upcoming.map((r) => toRow(r))}
         />
+        <section aria-labelledby="today-completed" className="min-w-0">
+          <h2 id="today-completed" className="font-display text-lg font-medium">
+            Recently completed
+          </h2>
+          <p className="mb-2 text-xs text-muted-foreground">
+            The latest finished work. Reopen a task to put it back on your list.
+          </p>
+          {dashboard.recentCompleted.length > 0 ? (
+            <ul className="divide-y rounded-xl border bg-card">
+              {dashboard.recentCompleted.map((entry) => (
+                <li
+                  key={`${entry.entity}-${entry.id}`}
+                  className="flex flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2"
+                >
+                  <div className="min-w-0 flex-1 basis-56">
+                    <Link
+                      href={entry.href}
+                      className="block break-words rounded text-sm font-medium hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    >
+                      {entry.title}
+                    </Link>
+                    <p className="break-words text-xs text-muted-foreground">
+                      {entry.entity} · completed {formatDate(entry.completedAt)}
+                    </p>
+                  </div>
+                  {entry.entity === "Task" && (
+                    <ReopenTaskButton id={entry.id} title={entry.title} />
+                  )}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="rounded-xl border border-dashed bg-muted/30 px-4 py-3 text-sm text-muted-foreground">
+              Nothing completed yet.
+            </p>
+          )}
+        </section>
       </div>
       <div className="mt-10 grid gap-6 border-t pt-6 lg:grid-cols-2">
         <ListSection

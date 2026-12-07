@@ -39,6 +39,12 @@ import { dateOnly } from "@/lib/domain/dates";
 import { priorities, taskStatuses } from "@/lib/constants";
 import { isClosed } from "@/lib/domain/status";
 import { workbenchEnabled } from "@/lib/workbench";
+import { workspaceHref } from "@/lib/workbench-inspector";
+import {
+  NewTaskInspector,
+  TaskInspector
+} from "@/components/workbench/inspector-panels";
+import { FilterBar, filterControl } from "@/components/workbench/filter-bar";
 import { WorkbenchTaskList } from "@/components/workbench/workbench-task-list";
 import {
   formatDate,
@@ -56,6 +62,8 @@ export default async function TasksPage({
   const dueDay = parseDay(p.due);
   const dueDefault = dueDay ? dateOnly(dueDay)! : undefined;
   const edit = typeof p.edit === "string" && p.edit ? p.edit : undefined;
+  const wb = workbenchEnabled();
+  const creating = wb && !edit && p.new === "1";
   const tags = await findTags();
   // Unknown status/priority/tag values are dropped so the controls always
   // describe the filter that produced the list.
@@ -71,6 +79,9 @@ export default async function TasksPage({
   ]);
   if (edit && !editing) notFound();
   const tasks = sortTasks(found, filters.sort);
+  const listParams = new URLSearchParams(query);
+  const inspectorHref = (selection: { edit: string } | "new" | null) =>
+    workspaceHref("/tasks", listParams, selection);
   const filtered = query !== "";
   const filterCount = [
     filters.q,
@@ -95,6 +106,7 @@ export default async function TasksPage({
           explicit={hasExplicitTaskFilters(p)}
           reset={p.reset !== undefined}
           edit={edit}
+          create={creating}
         />
         <MobileToolbar
           items={[
@@ -106,29 +118,50 @@ export default async function TasksPage({
           <div className="sm:mb-6">
             <QuickCapture defaultDueDate={dueDefault} />
           </div>
-          <details className="mb-6 mt-3 rounded-xl border bg-card sm:hidden">
-            <summary className="cursor-pointer rounded-xl px-4 py-3 text-sm font-medium hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
-              Add details
-            </summary>
-            <div className="border-t p-4">
-              <TaskForm
-                key="new-task-mobile"
-                task={null}
-                cancelHref={tasksHref(filters)}
-                projects={projects}
-                tags={tags}
-              />
-            </div>
-          </details>
+          {!wb && (
+            <details className="mb-6 mt-3 rounded-xl border bg-card sm:hidden">
+              <summary className="cursor-pointer rounded-xl px-4 py-3 text-sm font-medium hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
+                Add details
+              </summary>
+              <div className="border-t p-4">
+                <TaskForm
+                  key="new-task-mobile"
+                  task={null}
+                  cancelHref={tasksHref(filters)}
+                  projects={projects}
+                  tags={tags}
+                />
+              </div>
+            </details>
+          )}
         </MobilePanel>
         <div
           className={
-            editing
+            editing || creating
               ? "grid gap-6 xl:grid-cols-[minmax(0,1fr)_380px] xl:items-start"
               : ""
           }
         >
-          {editing ? (
+          {wb && editing ? (
+            <div className="min-w-0 xl:order-last">
+              <TaskInspector
+                task={editing}
+                projects={projects}
+                tags={tags}
+                closeHref={inspectorHref(null)}
+              />
+            </div>
+          ) : null}
+          {wb && creating ? (
+            <div className="min-w-0 xl:order-last">
+              <NewTaskInspector
+                projects={projects}
+                tags={tags}
+                closeHref={inspectorHref(null)}
+              />
+            </div>
+          ) : null}
+          {!wb && editing ? (
             <aside
               id="task-editor"
               aria-label="Edit task"
@@ -173,8 +206,10 @@ export default async function TasksPage({
               </Card>
             </aside>
           ) : null}
-          <section className={`min-w-0 ${editing ? "pb-[70vh] xl:pb-0" : ""}`}>
-            {!editing ? (
+          <section
+            className={`min-w-0 ${editing && !wb ? "pb-[70vh] xl:pb-0" : ""}`}
+          >
+            {!editing && !wb ? (
               <details className="mb-4 hidden rounded-xl border bg-card sm:block">
                 <summary className="cursor-pointer rounded-xl px-4 py-3 text-sm font-medium hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
                   Add details
@@ -193,74 +228,153 @@ export default async function TasksPage({
             {/* Keyed by the active query so uncontrolled controls remount and
               match the URL after client-side navigation. */}
             <MobilePanel id="filters" label="Filters">
-              <form
-                key={query}
-                action="/tasks"
-                aria-label="Task filters"
-                className="mb-4 grid gap-2 rounded-lg border bg-card p-3 sm:grid-cols-2 2xl:grid-cols-3"
-              >
-                <Input
-                  name="q"
-                  aria-label="Search tasks"
-                  placeholder="Search tasks"
-                  defaultValue={filters.q ?? ""}
-                />
-                <Select
-                  name="status"
-                  aria-label="Status filter"
-                  defaultValue={filters.status ?? ""}
+              {wb ? (
+                <FilterBar
+                  key={query}
+                  action="/tasks"
+                  label="Task filters"
+                  selection={edit}
+                  resetHref="/tasks?reset=1"
+                  activeCount={filterCount}
+                  extra={
+                    <Link
+                      href={inspectorHref("new")}
+                      scroll={false}
+                      className="inline-flex min-h-11 items-center rounded-md px-2 text-sm font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:min-h-9"
+                    >
+                      New task with details
+                    </Link>
+                  }
                 >
-                  <option value="">All statuses</option>
-                  {taskStatuses.map((s) => (
-                    <option key={s} value={s}>
-                      {statusLabel(s)}
-                    </option>
-                  ))}
-                </Select>
-                <Select
-                  name="priority"
-                  aria-label="Priority filter"
-                  defaultValue={filters.priority ?? ""}
+                  <Input
+                    name="q"
+                    aria-label="Search tasks"
+                    placeholder="Search tasks"
+                    defaultValue={filters.q ?? ""}
+                    className="sm:w-56"
+                  />
+                  <Select
+                    name="status"
+                    aria-label="Status filter"
+                    defaultValue={filters.status ?? ""}
+                    className={filterControl}
+                  >
+                    <option value="">All statuses</option>
+                    {taskStatuses.map((s) => (
+                      <option key={s} value={s}>
+                        {statusLabel(s)}
+                      </option>
+                    ))}
+                  </Select>
+                  <Select
+                    name="priority"
+                    aria-label="Priority filter"
+                    defaultValue={filters.priority ?? ""}
+                    className={filterControl}
+                  >
+                    <option value="">All priorities</option>
+                    {priorities.map((x) => (
+                      <option key={x} value={x}>
+                        {x}
+                      </option>
+                    ))}
+                  </Select>
+                  <Select
+                    name="tagId"
+                    aria-label="Tag filter"
+                    defaultValue={filters.tagId ?? ""}
+                    className={filterControl}
+                  >
+                    <option value="">All tags</option>
+                    {tags.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.name}
+                      </option>
+                    ))}
+                  </Select>
+                  <Select
+                    name="sort"
+                    aria-label="Sort"
+                    defaultValue={filters.sort}
+                    className={filterControl}
+                  >
+                    {taskSorts.map((s) => (
+                      <option key={s} value={s}>
+                        Sort: {taskSortLabels[s]}
+                      </option>
+                    ))}
+                  </Select>
+                </FilterBar>
+              ) : (
+                <form
+                  key={query}
+                  action="/tasks"
+                  aria-label="Task filters"
+                  className="mb-4 grid gap-2 rounded-lg border bg-card p-3 sm:grid-cols-2 2xl:grid-cols-3"
                 >
-                  <option value="">All priorities</option>
-                  {priorities.map((x) => (
-                    <option key={x} value={x}>
-                      {x}
-                    </option>
-                  ))}
-                </Select>
-                <Select
-                  name="tagId"
-                  aria-label="Tag filter"
-                  defaultValue={filters.tagId ?? ""}
-                >
-                  <option value="">All tags</option>
-                  {tags.map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {t.name}
-                    </option>
-                  ))}
-                </Select>
-                <Select
-                  name="sort"
-                  aria-label="Sort"
-                  defaultValue={filters.sort}
-                >
-                  {taskSorts.map((s) => (
-                    <option key={s} value={s}>
-                      Sort: {taskSortLabels[s]}
-                    </option>
-                  ))}
-                </Select>
-                <div className="flex gap-2 sm:col-span-2 2xl:col-span-1">
-                  <Button variant="secondary" className="flex-1">
-                    Filter
-                  </Button>
-                  <Button asChild variant="outline" className="flex-1">
-                    <Link href="/tasks?reset=1">Reset filters</Link>
-                  </Button>
-                </div>
-              </form>
+                  <Input
+                    name="q"
+                    aria-label="Search tasks"
+                    placeholder="Search tasks"
+                    defaultValue={filters.q ?? ""}
+                  />
+                  <Select
+                    name="status"
+                    aria-label="Status filter"
+                    defaultValue={filters.status ?? ""}
+                  >
+                    <option value="">All statuses</option>
+                    {taskStatuses.map((s) => (
+                      <option key={s} value={s}>
+                        {statusLabel(s)}
+                      </option>
+                    ))}
+                  </Select>
+                  <Select
+                    name="priority"
+                    aria-label="Priority filter"
+                    defaultValue={filters.priority ?? ""}
+                  >
+                    <option value="">All priorities</option>
+                    {priorities.map((x) => (
+                      <option key={x} value={x}>
+                        {x}
+                      </option>
+                    ))}
+                  </Select>
+                  <Select
+                    name="tagId"
+                    aria-label="Tag filter"
+                    defaultValue={filters.tagId ?? ""}
+                  >
+                    <option value="">All tags</option>
+                    {tags.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.name}
+                      </option>
+                    ))}
+                  </Select>
+                  <Select
+                    name="sort"
+                    aria-label="Sort"
+                    defaultValue={filters.sort}
+                  >
+                    {taskSorts.map((s) => (
+                      <option key={s} value={s}>
+                        Sort: {taskSortLabels[s]}
+                      </option>
+                    ))}
+                  </Select>
+                  <div className="flex gap-2 sm:col-span-2 2xl:col-span-1">
+                    <Button variant="secondary" className="flex-1">
+                      Filter
+                    </Button>
+                    <Button asChild variant="outline" className="flex-1">
+                      <Link href="/tasks?reset=1">Reset filters</Link>
+                    </Button>
+                  </div>
+                </form>
+              )}
             </MobilePanel>
             {!tasks.length ? (
               <EmptyState
@@ -275,7 +389,7 @@ export default async function TasksPage({
               <WorkbenchTaskList
                 tasks={tasks}
                 editingId={editing?.id}
-                hrefFor={(id) => tasksHref(filters, { edit: id })}
+                hrefFor={(id) => inspectorHref({ edit: id })}
               />
             ) : (
               <div className="divide-y rounded-xl border bg-card">

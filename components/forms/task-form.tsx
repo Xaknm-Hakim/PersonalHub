@@ -1,10 +1,12 @@
 "use client";
 import Link from "next/link";
 import { useActionState } from "react";
+import { useOptionalWorkbenchUndo } from "@/components/workbench/undo-toast";
 import {
   createTaskAction,
   type FormState,
-  updateTaskAction
+  updateTaskAction,
+  updateTaskWithUndoAction
 } from "@/app/tasks/actions";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -29,16 +31,34 @@ export function TaskForm({
   task,
   projects,
   tags,
-  cancelHref = "/tasks"
+  cancelHref = "/tasks",
+  withUndo = false
 }: {
+  /** Workbench inspector: saves through the undo-aware action and offers undo. */
+  withUndo?: boolean;
   task: Task;
   /** Where Cancel returns to; the tasks page passes its active filters. */
   cancelHref?: string;
   projects: Item[];
   tags: Tag[];
 }) {
+  const undo = useOptionalWorkbenchUndo();
+  const saveAction = task
+    ? withUndo && undo
+      ? updateTaskWithUndoAction
+      : updateTaskAction
+    : createTaskAction;
   const [state, action, pending] = useActionState(
-    task ? updateTaskAction : createTaskAction,
+    async (previous: FormState, form: FormData) => {
+      const ticket = withUndo ? undo?.begin() : undefined;
+      const result = await saveAction(previous, form);
+      if (ticket !== undefined && undo && result.ok)
+        undo.report(ticket, {
+          title: String(form.get("title") ?? ""),
+          record: result.undo ?? null
+        });
+      return result;
+    },
     {} as FormState
   );
 

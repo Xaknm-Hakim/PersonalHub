@@ -117,42 +117,150 @@ export async function createTask(input: unknown) {
     });
   });
 }
+async function updateTaskIn(
+  tx: Prisma.TransactionClient,
+  safeId: string,
+  patch: ReturnType<typeof normalize>
+) {
+  const existing = await tx.task.findUnique({ where: { id: safeId } });
+  if (!existing) return null;
+  const startDate =
+    patch.startDate === undefined ? existing.startDate : patch.startDate;
+  const dueDate =
+    patch.dueDate === undefined ? existing.dueDate : patch.dueDate;
+  if (startDate && dueDate && startDate > dueDate)
+    throw new ValidationError({
+      dueDate: "Due date cannot be before start date."
+    });
+  await relations(tx, patch.projectId, patch.tagIds);
+  const { tagIds: ids, ...data } = patch;
+  const status = data.status ?? existing.status;
+  const completion =
+    data.status === undefined
+      ? existing.completedAt
+      : status === "done"
+        ? existing.status === "done"
+          ? existing.completedAt
+          : new Date()
+        : null;
+  const item = await tx.task.update({
+    where: { id: safeId },
+    data: {
+      ...data,
+      completedAt: completion,
+      ...(ids === undefined
+        ? {}
+        : { tags: { set: ids.map((tagId) => ({ id: tagId })) } })
+    },
+    include: { tags: true, project: true }
+  });
+  return { item, existing };
+}
 export async function updateTask(idValue: string, input: unknown) {
   const safeId = parse(id, idValue);
   const patch = normalize(input, true);
+  return prisma.$transaction(
+    async (tx) => (await updateTaskIn(tx, safeId, patch))?.item ?? null
+  );
+}
+type UndoableRow = {
+  title: string;
+  status: string;
+  priority: string;
+  startDate: Date | null;
+  dueDate: Date | null;
+  completedAt: Date | null;
+};
+/**
+ * Builds the undo record for an edit from the rows before and after it. Only
+ * undoable fields are recorded, and completedAt travels with a status change.
+ * Returns null when no undoable field changed (for example a description-only
+ * edit), because there is then nothing the undo path could restore.
+ */
+export function editUndoRecord(
+  idValue: string,
+  before: UndoableRow,
+  after: UndoableRow
+): UndoRecord | null {
+  const iso = (value: Date | null) => (value ? value.toISOString() : null);
+  const was: Record<string, string | null> = {};
+  const now: Record<string, string | null> = {};
+  let planningOnly = true;
+  const track = (
+    field: string,
+    a: string | null,
+    b: string | null,
+    planning: boolean
+  ) => {
+    if (a === b) return;
+    was[field] = a;
+    now[field] = b;
+    if (!planning) planningOnly = false;
+  };
+  track("title", before.title, after.title, false);
+  track("priority", before.priority, after.priority, false);
+  track(
+    "startDate",
+    dateOnly(before.startDate),
+    dateOnly(after.startDate),
+    true
+  );
+  track("dueDate", dateOnly(before.dueDate), dateOnly(after.dueDate), true);
+  if (before.status !== after.status) {
+    track("status", before.status, after.status, false);
+    was.completedAt = iso(before.completedAt);
+    now.completedAt = iso(after.completedAt);
+  }
+  if (!Object.keys(was).length) return null;
+  try {
+    return makeUndoRecord(planningOnly ? "plan" : "edit", idValue, was, now);
+  } catch {
+    return null;
+  }
+}
+/** updateTask plus an undo record derived from the persisted rows in one transaction. */
+export async function updateTaskWithUndo(idValue: string, input: unknown) {
+  const safeId = parse(id, idValue);
+  const patch = normalize(input, true);
   return prisma.$transaction(async (tx) => {
-    const existing = await tx.task.findUnique({ where: { id: safeId } });
-    if (!existing) return null;
-    const startDate =
-      patch.startDate === undefined ? existing.startDate : patch.startDate;
-    const dueDate =
-      patch.dueDate === undefined ? existing.dueDate : patch.dueDate;
-    if (startDate && dueDate && startDate > dueDate)
-      throw new ValidationError({
-        dueDate: "Due date cannot be before start date."
-      });
-    await relations(tx, patch.projectId, patch.tagIds);
-    const { tagIds: ids, ...data } = patch;
-    const status = data.status ?? existing.status;
-    const completion =
-      data.status === undefined
-        ? existing.completedAt
-        : status === "done"
-          ? existing.status === "done"
-            ? existing.completedAt
-            : new Date()
-          : null;
-    return tx.task.update({
+    const result = await updateTaskIn(tx, safeId, patch);
+    if (!result) return null;
+    return {
+      item: result.item,
+      undo: editUndoRecord(safeId, result.existing, result.item)
+    };
+  });
+}
+/**
+ * Reopens a closed task (done or cancelled) to "todo", clearing completedAt,
+ * and returns the undo record. An open task is returned without a record.
+ */
+export async function reopenTaskWithUndo(idValue: string) {
+  const safeId = parse(id, idValue);
+  return prisma.$transaction(async (tx) => {
+    const old = await tx.task.findUnique({ where: { id: safeId } });
+    if (!old) return null;
+    if (old.status !== "done" && old.status !== "cancelled")
+      return { item: old, undo: null as UndoRecord | null };
+    const item = await tx.task.update({
       where: { id: safeId },
-      data: {
-        ...data,
-        completedAt: completion,
-        ...(ids === undefined
-          ? {}
-          : { tags: { set: ids.map((tagId) => ({ id: tagId })) } })
-      },
-      include: { tags: true, project: true }
+      data: { status: "todo", completedAt: null }
     });
+    let undo: UndoRecord | null = null;
+    try {
+      undo = makeUndoRecord(
+        "reopen",
+        safeId,
+        {
+          status: old.status,
+          completedAt: old.completedAt?.toISOString() ?? null
+        },
+        { status: item.status, completedAt: null }
+      );
+    } catch {
+      // A row whose before-state is not a valid undo state is reopened without one.
+    }
+    return { item, undo };
   });
 }
 export async function completeTask(idValue: string) {

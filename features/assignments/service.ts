@@ -145,7 +145,7 @@ export async function findAssignments(
 export const assignmentById = (idValue: string) =>
   prisma.assignment.findUnique({
     where: { id: parse(id, idValue) },
-    include: { tags: true }
+    include: { tags: true, notes: true }
   });
 export const assignmentCourses = () =>
   prisma.assignment.findMany({

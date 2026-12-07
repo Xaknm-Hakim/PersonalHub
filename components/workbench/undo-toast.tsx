@@ -17,7 +17,8 @@ type PendingUndo = {
   /** Identifies one completion. Responses for an older id never touch a newer one. */
   id: number;
   title: string;
-  record: UndoRecord;
+  /** Null for a saved change that has nothing to undo; the toast then only confirms. */
+  record: UndoRecord | null;
   error?: string;
 };
 
@@ -25,7 +26,10 @@ type UndoContextValue = {
   /** Call when a completion starts. Returns a ticket that orders the completions. */
   begin: () => number;
   /** Shows the undo for a ticket unless a newer completion has already been shown. */
-  report: (ticket: number, next: { title: string; record: UndoRecord }) => void;
+  report: (
+    ticket: number,
+    next: { title: string; record: UndoRecord | null }
+  ) => void;
 };
 
 const UndoContext = createContext<UndoContextValue | null>(null);
@@ -47,7 +51,7 @@ export function WorkbenchUndoProvider({ children }: { children: ReactNode }) {
   }, []);
   // Responses can arrive out of order, so a late older completion never replaces a newer one.
   const report = useCallback(
-    (ticket: number, next: { title: string; record: UndoRecord }) => {
+    (ticket: number, next: { title: string; record: UndoRecord | null }) => {
       if (ticket < shown.current) return;
       shown.current = ticket;
       setPending({ ...next, id: ticket });
@@ -70,6 +74,18 @@ export function WorkbenchUndoProvider({ children }: { children: ReactNode }) {
   );
 }
 
+/** Like useWorkbenchUndo, but null outside the Workbench shell (v4.0 pages). */
+export function useOptionalWorkbenchUndo() {
+  return useContext(UndoContext);
+}
+
+const operationVerbs: Record<UndoRecord["operation"], string> = {
+  complete: "Completed",
+  reopen: "Reopened",
+  edit: "Saved changes to",
+  plan: "Rescheduled"
+};
+
 export function useWorkbenchUndo() {
   const value = useContext(UndoContext);
   if (!value) throw new Error("useWorkbenchUndo needs WorkbenchUndoProvider.");
@@ -90,6 +106,7 @@ function UndoToast({
   const { id, record } = pending;
   const undo = () =>
     startTransition(async () => {
+      if (!record) return;
       const result = await undoTaskAction(record);
       if (result.ok) onDismiss(id);
       else onError(id, result.message);
@@ -98,25 +115,30 @@ function UndoToast({
     <div
       role="status"
       aria-live="polite"
-      className="fixed inset-x-3 bottom-20 z-40 mx-auto flex max-w-md items-center gap-3 rounded-xl border bg-card px-4 py-3 text-sm shadow-lg md:bottom-6"
+      className="fixed inset-x-3 bottom-20 z-[60] mx-auto flex max-w-md items-center gap-3 rounded-xl border bg-card px-4 py-3 text-sm shadow-lg md:bottom-6"
     >
       <p className="min-w-0 flex-1 break-words">
         {pending.error ? (
           <span className="text-destructive">{pending.error}</span>
         ) : (
-          <>Completed &ldquo;{pending.title}&rdquo;.</>
+          <>
+            {record ? operationVerbs[record.operation] : "Saved"} &ldquo;
+            {pending.title}&rdquo;.
+          </>
         )}
       </p>
-      <Button
-        type="button"
-        size="sm"
-        variant="outline"
-        className="min-h-11 md:min-h-9"
-        onClick={undo}
-        disabled={isPending}
-      >
-        Undo
-      </Button>
+      {record && (
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className="min-h-11 md:min-h-9"
+          onClick={undo}
+          disabled={isPending}
+        >
+          Undo
+        </Button>
+      )}
       <Button
         type="button"
         size="sm"

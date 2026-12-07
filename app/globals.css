@@ -178,3 +178,23 @@ html[data-motion="off"] {
     --motion-enter: 0ms;
   }
 }
+
+/* v5.0 inspector motion. Durations come from the motion tokens, so Off and
+   reduced motion make these instant. */
+@keyframes wb-fade {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes wb-panel {
+  from {
+    opacity: 0;
+    transform: translateX(12px);
+  }
+}
+@keyframes wb-sheet {
+  from {
+    transform: translateY(24px);
+    opacity: 0;
+  }
+}

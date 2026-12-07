@@ -6,7 +6,9 @@ import {
   createTask,
   completeTask,
   completeTaskWithUndo,
-  updateTask
+  reopenTaskWithUndo,
+  updateTask,
+  updateTaskWithUndo
 } from "@/features/tasks/service";
 import { applyTaskUndo } from "@/features/tasks/undo";
 import { makeUndoRecord } from "@/lib/undo";
@@ -167,5 +169,110 @@ describe("persisted task undo", () => {
     await prisma.task.delete({ where: { id: task.id } });
 
     expect(await applyTaskUndo(record)).toBe("missing");
+  });
+
+  it("records an edit and restores title, priority and status together", async () => {
+    const task = await createTask({ title: "Before", priority: "low" });
+    const result = await updateTaskWithUndo(task.id, {
+      title: "After",
+      priority: "high",
+      status: "done"
+    });
+    expect(result?.undo).toMatchObject({
+      operation: "edit",
+      before: {
+        title: "Before",
+        priority: "low",
+        status: "todo",
+        completedAt: null
+      },
+      after: { title: "After", priority: "high", status: "done" }
+    });
+    expect(await applyTaskUndo(result!.undo!)).toBe("restored");
+    const row = await prisma.task.findUniqueOrThrow({ where: { id: task.id } });
+    expect(row).toMatchObject({
+      title: "Before",
+      priority: "low",
+      status: "todo",
+      completedAt: null
+    });
+  });
+
+  it("records a date-only change as a planning undo", async () => {
+    const task = await createTask({ title: "Plan me", dueDate: "2030-05-10" });
+    const result = await updateTaskWithUndo(task.id, {
+      startDate: "2030-05-02",
+      dueDate: "2030-05-12"
+    });
+    expect(result?.undo).toMatchObject({
+      operation: "plan",
+      before: { startDate: null, dueDate: "2030-05-10" },
+      after: { startDate: "2030-05-02", dueDate: "2030-05-12" }
+    });
+    expect(await applyTaskUndo(result!.undo!)).toBe("restored");
+    const row = await prisma.task.findUniqueOrThrow({ where: { id: task.id } });
+    expect(row.startDate).toBeNull();
+    expect(row.dueDate?.toISOString().slice(0, 10)).toBe("2030-05-10");
+  });
+
+  it("returns no undo record when only non-undoable fields change", async () => {
+    const task = await createTask({ title: "Described" });
+    const result = await updateTaskWithUndo(task.id, {
+      description: "Added later"
+    });
+    expect(result?.undo).toBeNull();
+    const row = await prisma.task.findUniqueOrThrow({ where: { id: task.id } });
+    expect(row.description).toBe("Added later");
+  });
+
+  it("keeps edit validation: a start after the deadline is refused and nothing changes", async () => {
+    const task = await createTask({ title: "Dates", dueDate: "2030-05-10" });
+    await expect(
+      updateTaskWithUndo(task.id, { startDate: "2030-06-01" })
+    ).rejects.toThrow();
+    const row = await prisma.task.findUniqueOrThrow({ where: { id: task.id } });
+    expect(row.startDate).toBeNull();
+  });
+
+  it("reports a conflict when an edit is undone after a newer change", async () => {
+    const task = await createTask({ title: "Contested" });
+    const result = await updateTaskWithUndo(task.id, { priority: "urgent" });
+    await updateTask(task.id, { priority: "low" });
+    expect(await applyTaskUndo(result!.undo!)).toBe("conflict");
+    const row = await prisma.task.findUniqueOrThrow({ where: { id: task.id } });
+    expect(row.priority).toBe("low");
+  });
+
+  it("reopens a done task and undo restores the original completion time", async () => {
+    const task = await createTask({ title: "Reopen me" });
+    const completed = await completeTask(task.id);
+    const original = iso(completed!.completedAt);
+    const result = await reopenTaskWithUndo(task.id);
+    expect(result?.undo).toMatchObject({
+      operation: "reopen",
+      before: { status: "done", completedAt: original },
+      after: { status: "todo", completedAt: null }
+    });
+    const reopened = await prisma.task.findUniqueOrThrow({
+      where: { id: task.id }
+    });
+    expect(reopened.status).toBe("todo");
+    expect(reopened.completedAt).toBeNull();
+    expect(await applyTaskUndo(result!.undo!)).toBe("restored");
+    const restored = await prisma.task.findUniqueOrThrow({
+      where: { id: task.id }
+    });
+    expect(restored.status).toBe("done");
+    expect(iso(restored.completedAt)).toBe(original);
+  });
+
+  it("does not reopen an open task and reports a missing task", async () => {
+    const task = await createTask({ title: "Already open" });
+    const open = await reopenTaskWithUndo(task.id);
+    expect(open?.undo).toBeNull();
+    expect(await reopenTaskWithUndo("missing-id-123")).toBeNull();
+    expect(
+      await updateTaskWithUndo("missing-id-123", { title: "x" })
+    ).toBeNull();
   });
 });

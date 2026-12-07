@@ -32,10 +32,16 @@ type Assignment = {
 type Tag = { id: string; name: string };
 export function AssignmentForm({
   assignment,
-  tags
+  tags,
+  cancelHref = "/assignments",
+  expanded = false
 }: {
+  /** Opens the details section on create, for the Workbench inspector (the deadline lives there). */
+  expanded?: boolean;
   assignment: Assignment;
   tags: Tag[];
+  /** Where Cancel returns to; the Workbench passes the list with its filters. */
+  cancelHref?: string;
 }) {
   const [state, action, pending] = useActionState(
     assignment ? updateAssignmentAction : createAssignmentAction,
@@ -81,7 +87,10 @@ export function AssignmentForm({
         />
         {err("title")}
       </label>
-      <details open={!!assignment} className="rounded-md border p-3">
+      <details
+        open={!!assignment || expanded}
+        className="rounded-md border p-3"
+      >
         <summary className="cursor-pointer text-sm font-medium">
           Additional details
         </summary>
@@ -184,7 +193,7 @@ export function AssignmentForm({
         </Button>
         {assignment && (
           <Button asChild variant="outline">
-            <Link href="/assignments">Cancel</Link>
+            <Link href={cancelHref}>Cancel</Link>
           </Button>
         )}
       </div>
