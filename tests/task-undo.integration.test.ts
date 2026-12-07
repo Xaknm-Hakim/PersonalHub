@@ -43,6 +43,54 @@ describe("persisted task undo", () => {
     expect(row.completedAt).toBeNull();
   });
 
+  it("reports a description-only edit as not restorable, with no undo record", async () => {
+    const task = await createTask({ title: "Describe me", status: "todo" });
+    const result = await updateTaskWithUndo(task.id, {
+      title: "Describe me",
+      description: "New notes",
+      status: "todo",
+      priority: "medium"
+    });
+    expect(result?.undo).toBeNull();
+    expect(result?.notRestored).toEqual(["description"]);
+  });
+
+  it("restores only the undoable fields of a mixed edit and reports the rest", async () => {
+    const task = await createTask({
+      title: "Mixed",
+      status: "todo",
+      priority: "low"
+    });
+    const result = await updateTaskWithUndo(task.id, {
+      title: "Mixed renamed",
+      description: "Changed too",
+      status: "todo",
+      priority: "high"
+    });
+    expect(result?.undo?.before).toEqual({ title: "Mixed", priority: "low" });
+    expect(result?.undo?.after).toEqual({
+      title: "Mixed renamed",
+      priority: "high"
+    });
+    expect(result?.notRestored).toEqual(["description"]);
+    expect(await applyTaskUndo(result!.undo!)).toBe("restored");
+    const row = await prisma.task.findUniqueOrThrow({ where: { id: task.id } });
+    expect(row.title).toBe("Mixed");
+    expect(row.description).toBe("Changed too");
+  });
+
+  it("reports a tag change as not restorable", async () => {
+    const tag = await prisma.tag.create({ data: { name: "undo-tag" } });
+    const task = await createTask({ title: "Tagged", status: "todo" });
+    const result = await updateTaskWithUndo(task.id, {
+      title: "Tagged",
+      status: "todo",
+      priority: "medium",
+      tagIds: [tag.id]
+    });
+    expect(result?.notRestored).toEqual(["tags"]);
+  });
+
   it("returns no undo record when the task is already done", async () => {
     const task = await createTask({ title: "Already closed", status: "done" });
     const result = await completeTaskWithUndo(task.id);

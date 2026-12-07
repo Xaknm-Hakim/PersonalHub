@@ -26,6 +26,8 @@ export type FormState = {
   values?: Record<string, string | string[]>;
   /** Set by the Workbench editor when the edit changed an undoable field. */
   undo?: UndoRecord | null;
+  /** Changed fields that undo does not restore, such as description, project and tags. */
+  notRestored?: string[];
 };
 const value = (form: FormData, name: string) => String(form.get(name) ?? "");
 const taskValues = (form: FormData) =>
@@ -109,7 +111,11 @@ export async function updateTaskWithUndoAction(
     );
     if (!result) return { message: "This task no longer exists." };
     revalidateWorkspace();
-    return { ...mutationSuccess("Task saved."), undo: result.undo };
+    return {
+      ...mutationSuccess("Task saved."),
+      undo: result.undo,
+      notRestored: result.notRestored
+    };
   } catch (error) {
     return failure(error, form);
   }

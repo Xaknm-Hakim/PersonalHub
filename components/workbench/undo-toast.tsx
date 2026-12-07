@@ -12,24 +12,33 @@ import {
 import { undoTaskAction } from "@/app/tasks/actions";
 import { Button } from "@/components/ui/button";
 import type { UndoRecord } from "@/lib/undo";
+import { describeUndo, listLabels } from "@/lib/undo-copy";
 
 type PendingUndo = {
   /** Identifies one completion. Responses for an older id never touch a newer one. */
   id: number;
   title: string;
+  verb: string;
   /** Null for a saved change that has nothing to undo; the toast then only confirms. */
   record: UndoRecord | null;
+  /** Changed fields that undo leaves as they are. */
+  notRestored: string[];
   error?: string;
+};
+
+type UndoInput = {
+  title: string;
+  record: UndoRecord | null;
+  /** Overrides the verb, for example "Saved changes to" for an edit with no record. */
+  verb?: string;
+  notRestored?: string[];
 };
 
 type UndoContextValue = {
   /** Call when a completion starts. Returns a ticket that orders the completions. */
   begin: () => number;
   /** Shows the undo for a ticket unless a newer completion has already been shown. */
-  report: (
-    ticket: number,
-    next: { title: string; record: UndoRecord | null }
-  ) => void;
+  report: (ticket: number, next: UndoInput) => void;
 };
 
 const UndoContext = createContext<UndoContextValue | null>(null);
@@ -50,14 +59,21 @@ export function WorkbenchUndoProvider({ children }: { children: ReactNode }) {
     return started.current;
   }, []);
   // Responses can arrive out of order, so a late older completion never replaces a newer one.
-  const report = useCallback(
-    (ticket: number, next: { title: string; record: UndoRecord | null }) => {
-      if (ticket < shown.current) return;
-      shown.current = ticket;
-      setPending({ ...next, id: ticket });
-    },
-    []
-  );
+  const report = useCallback((ticket: number, next: UndoInput) => {
+    if (ticket < shown.current) return;
+    shown.current = ticket;
+    setPending({
+      id: ticket,
+      title: next.title,
+      record: next.record,
+      verb:
+        next.verb ??
+        (next.record
+          ? operationVerbs[next.record.operation]
+          : "Saved changes to"),
+      notRestored: next.notRestored ?? []
+    });
+  }, []);
   const dismiss = useCallback((id: number) => {
     setPending((current) => (current?.id === id ? null : current));
   }, []);
@@ -104,6 +120,7 @@ function UndoToast({
   const [isPending, startTransition] = useTransition();
   if (!pending) return null;
   const { id, record } = pending;
+  const copy = describeUndo(record, pending.notRestored);
   const undo = () =>
     startTransition(async () => {
       if (!record) return;
@@ -117,17 +134,26 @@ function UndoToast({
       aria-live="polite"
       className="fixed inset-x-3 bottom-20 z-[60] mx-auto flex max-w-md items-center gap-3 rounded-xl border bg-card px-4 py-3 text-sm shadow-lg md:bottom-6"
     >
-      <p className="min-w-0 flex-1 break-words">
-        {pending.error ? (
-          <span className="text-destructive">{pending.error}</span>
-        ) : (
-          <>
-            {record ? operationVerbs[record.operation] : "Saved"} &ldquo;
-            {pending.title}&rdquo;.
-          </>
+      <div className="min-w-0 flex-1">
+        <p className="break-words">
+          {pending.error ? (
+            <span className="text-destructive">{pending.error}</span>
+          ) : (
+            <>
+              {pending.verb} &ldquo;{pending.title}&rdquo;.
+            </>
+          )}
+        </p>
+        {!pending.error && (
+          <p className="break-words text-xs text-muted-foreground">
+            {copy.canUndo ? `Undo restores ${listLabels(copy.restores)}.` : ""}
+            {copy.keeps.length > 0
+              ? ` ${copy.canUndo ? "Not restored" : "Undo is not available for"}: ${listLabels(copy.keeps)}.`
+              : ""}
+          </p>
         )}
-      </p>
-      {record && (
+      </div>
+      {copy.canUndo && (
         <Button
           type="button"
           size="sm"

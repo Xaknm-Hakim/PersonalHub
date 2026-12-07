@@ -223,11 +223,32 @@ export async function updateTaskWithUndo(idValue: string, input: unknown) {
   const safeId = parse(id, idValue);
   const patch = normalize(input, true);
   return prisma.$transaction(async (tx) => {
+    const before = await tx.task.findUnique({
+      where: { id: safeId },
+      select: { tags: { select: { id: true } } }
+    });
     const result = await updateTaskIn(tx, safeId, patch);
     if (!result) return null;
+    // Undo restores only title, status, priority and the two dates. Other changed
+    // fields are reported so the UI never presents the edit as fully reversible.
+    const notRestored: string[] = [];
+    if (result.existing.description !== result.item.description)
+      notRestored.push("description");
+    if (result.existing.projectId !== result.item.projectId)
+      notRestored.push("project");
+    const tagsBefore = (before?.tags ?? [])
+      .map((t) => t.id)
+      .sort()
+      .join(",");
+    if (
+      patch.tagIds !== undefined &&
+      tagsBefore !== [...new Set(patch.tagIds)].sort().join(",")
+    )
+      notRestored.push("tags");
     return {
       item: result.item,
-      undo: editUndoRecord(safeId, result.existing, result.item)
+      undo: editUndoRecord(safeId, result.existing, result.item),
+      notRestored
     };
   });
 }

@@ -359,6 +359,50 @@ if (baseURL) {
     }
   );
 
+  await check(
+    "undo: applying a Tasks filter keeps the undo toast and client state",
+    async () => {
+      const { context, page, errors } = await signIn(baseURL, desktop);
+      const title = `Filter undo ${Date.now()}`;
+      await page.goto(`${baseURL}/inbox`);
+      await page.fill('input[name="title"]', title);
+      await page.keyboard.press("Enter");
+      await page
+        .getByRole("link", { name: `Open ${title}` })
+        .waitFor({ timeout: 15000 });
+      await page.getByRole("button", { name: `Complete ${title}` }).click();
+      const toast = page
+        .locator('[role="status"]')
+        .filter({ hasText: "Completed" });
+      await toast.waitFor({ timeout: 15000 });
+      // Tasks is a More destination, so it is reached through the More dialog.
+      await page
+        .locator('aside[aria-label="Workbench"]')
+        .getByRole("button", { name: "More" })
+        .click();
+      await page
+        .getByRole("dialog")
+        .getByRole("link", { name: "Tasks", exact: true })
+        .click();
+      await page.waitForURL((url) => url.pathname === "/tasks");
+      const filters = page.getByRole("search");
+      await filters.locator('select[name="status"]').selectOption("done");
+      await filters.getByRole("button", { name: "Apply" }).click();
+      await page.waitForURL((url) => url.searchParams.get("status") === "done");
+      assert.equal(
+        await toast.count(),
+        1,
+        "toast should survive a filter apply"
+      );
+      await toast.getByRole("button", { name: "Undo" }).click();
+      await toast
+        .waitFor({ state: "detached", timeout: 15000 })
+        .catch(() => {});
+      assert.deepEqual(errors, []);
+      await context.close();
+    }
+  );
+
   await check("undo: a newer completion replaces the older toast", async () => {
     const { context, page, errors } = await signIn(baseURL, desktop);
     const first = `Undo first ${Date.now()}`;
