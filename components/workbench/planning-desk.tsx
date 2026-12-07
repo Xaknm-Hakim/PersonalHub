@@ -1,5 +1,6 @@
 "use client";
 
+import { CalendarDays } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import * as React from "react";
@@ -51,7 +52,7 @@ export type DeskStripView = {
   href: string;
 };
 
-const btn = "min-h-11 md:min-h-9";
+const btn = "min-h-11 min-w-11 md:min-h-9 md:min-w-0";
 
 const commitmentLabel = (c: DeskCommitmentView) =>
   c.entity === "assignment"
@@ -331,8 +332,7 @@ export function PlanningDesk({
               <Count n={deadlines.length + commitments.length} />
             </h2>
             <p className="mb-2 text-xs text-muted-foreground">
-              What falls due on this day. A task planned and due on the same day
-              is listed once, under Planned.
+              A task planned and due on this day is listed once, under Planned.
             </p>
             {deadlines.length + commitments.length === 0 ? (
               <Empty>No deadlines or commitments on this day.</Empty>
@@ -419,10 +419,6 @@ export function PlanningDesk({
             Backlog
             <Count n={backlogTotal} />
           </h2>
-          <p className="mb-2 text-xs text-muted-foreground">
-            Open tasks with no planned day. A task that only has a deadline is
-            here until you plan it.
-          </p>
           {backlog.length === 0 ? (
             <Empty>
               Nothing unplanned. Capture a task to add to the backlog.
@@ -594,11 +590,12 @@ function DeskRow({
             size="sm"
             variant="secondary"
             className={btn}
+            title={`Plan for ${formatDayShort(day)}`}
             disabled={pending}
             aria-label={`Plan ${row.title} for ${formatDayShort(day)}`}
             onClick={() => act(day)}
           >
-            Plan for {formatDayShort(day)}
+            Plan
           </Button>
         ) : (
           <>
@@ -606,7 +603,7 @@ function DeskRow({
               type="button"
               size="sm"
               variant="outline"
-              className={btn}
+              className={cn(btn, "hidden md:inline-flex")}
               disabled={pending}
               aria-label={`Move ${row.title} to ${formatDayShort(shiftDayKey(day, -1))}`}
               onClick={() => act(shiftDayKey(day, -1))}
@@ -617,7 +614,7 @@ function DeskRow({
               type="button"
               size="sm"
               variant="outline"
-              className={btn}
+              className={cn(btn, "hidden md:inline-flex")}
               disabled={pending}
               aria-label={`Move ${row.title} to ${formatDayShort(shiftDayKey(day, 1))}`}
               onClick={() => act(shiftDayKey(day, 1))}
@@ -648,7 +645,8 @@ function DeskRow({
           aria-label={`Choose another day for ${row.title}`}
           onClick={() => setPicking((open) => !open)}
         >
-          Other day
+          <CalendarDays className="h-4 w-4 md:hidden" aria-hidden="true" />
+          <span className="hidden md:inline">Other day</span>
         </Button>
       </div>
       {picking && (
