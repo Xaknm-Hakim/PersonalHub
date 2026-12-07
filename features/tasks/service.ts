@@ -10,6 +10,7 @@ import {
 } from "@/lib/domain/dates";
 import { id, parse, tagIds } from "@/lib/domain/validation";
 import { priorities, taskStatuses } from "@/lib/domain/status";
+import { makeUndoRecord, type UndoRecord } from "@/lib/undo";
 
 const text = z.string().trim().min(1, "Required");
 const optionalText = z
@@ -168,6 +169,43 @@ export async function completeTask(idValue: string) {
       data: { status: "done", completedAt: new Date() },
       include: { tags: true, project: true }
     });
+  });
+}
+/**
+ * Completes a task and returns the undo record derived from the persisted row,
+ * so the "before" values are never supplied by the browser. An already closed
+ * task is returned without a record, because there is nothing to undo.
+ */
+export async function completeTaskWithUndo(idValue: string): Promise<{
+  item: Awaited<ReturnType<typeof completeTask>>;
+  undo: UndoRecord | null;
+} | null> {
+  const safeId = parse(id, idValue);
+  return prisma.$transaction(async (tx) => {
+    const old = await tx.task.findUnique({
+      where: { id: safeId },
+      include: { tags: true, project: true }
+    });
+    if (!old) return null;
+    if (old.status === "done") return { item: old, undo: null };
+    const item = await tx.task.update({
+      where: { id: safeId },
+      data: { status: "done", completedAt: new Date() },
+      include: { tags: true, project: true }
+    });
+    const undo = makeUndoRecord(
+      "complete",
+      safeId,
+      {
+        status: old.status,
+        completedAt: old.completedAt?.toISOString() ?? null
+      },
+      {
+        status: item.status,
+        completedAt: item.completedAt?.toISOString() ?? null
+      }
+    );
+    return { item, undo };
   });
 }
 export async function deleteTask(idValue: string) {

@@ -2,7 +2,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 
 import { prisma } from "@/lib/prisma";
-import { createTask, completeTask, updateTask } from "@/features/tasks/service";
+import {
+  createTask,
+  completeTask,
+  completeTaskWithUndo,
+  updateTask
+} from "@/features/tasks/service";
 import { applyTaskUndo } from "@/features/tasks/undo";
 import { makeUndoRecord } from "@/lib/undo";
 
@@ -20,6 +25,28 @@ beforeEach(async () => {
 });
 
 describe("persisted task undo", () => {
+  it("derives the completion undo record from the persisted row", async () => {
+    const task = await createTask({ title: "Derived undo", status: "doing" });
+    const result = await completeTaskWithUndo(task.id);
+    expect(result?.undo).toMatchObject({
+      operation: "complete",
+      entityId: task.id,
+      before: { status: "doing", completedAt: null },
+      after: { status: "done" }
+    });
+
+    expect(await applyTaskUndo(result!.undo!)).toBe("restored");
+    const row = await prisma.task.findUniqueOrThrow({ where: { id: task.id } });
+    expect(row.status).toBe("doing");
+    expect(row.completedAt).toBeNull();
+  });
+
+  it("returns no undo record when the task is already done", async () => {
+    const task = await createTask({ title: "Already closed", status: "done" });
+    const result = await completeTaskWithUndo(task.id);
+    expect(result?.undo).toBeNull();
+  });
+
   it("restores status and clears completedAt after completion", async () => {
     const task = await createTask({ title: "Write notes", status: "todo" });
     const completed = await completeTask(task.id);

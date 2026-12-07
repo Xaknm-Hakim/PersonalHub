@@ -69,6 +69,7 @@ const motionBaseIsZero = async (page) =>
 
 const openMore = async (page) => {
   const button = page.locator('button[aria-haspopup="dialog"]:visible').first();
+  await button.evaluate((el) => el.setAttribute("data-focus-check", "more"));
   await button.click();
   await page.waitForFunction(
     () => document.querySelector("dialog")?.open === true
@@ -87,10 +88,10 @@ const mobile = {
 
 if (baseURL) {
   await check(
-    "desktop: rail marks one current item on /tasks (Inbox)",
+    "desktop: Inbox is a dedicated route and marks the rail",
     async () => {
       const { context, page } = await signIn(baseURL, desktop);
-      await page.goto(`${baseURL}/tasks`);
+      await page.goto(`${baseURL}/inbox`);
       const current = await page
         .locator('nav[aria-label="Primary"] [aria-current="page"]')
         .allTextContents();
@@ -98,6 +99,37 @@ if (baseURL) {
         current.map((t) => t.trim()),
         ["Inbox"]
       );
+      await context.close();
+    }
+  );
+
+  await check(
+    "inbox: lists only open undated tasks, with no dated items",
+    async () => {
+      const { context, page } = await signIn(baseURL, desktop);
+      await page.goto(`${baseURL}/inbox`);
+      const text = await page.locator("main").innerText();
+      assert.match(text, /draft reading list/);
+      assert.doesNotMatch(text, /write lab report outline/);
+      assert.doesNotMatch(text, /email tutor/);
+      await context.close();
+    }
+  );
+
+  await check(
+    "today: planned and due sections are separate and unique",
+    async () => {
+      const { context, page } = await signIn(baseURL, desktop);
+      await page.goto(`${baseURL}/`);
+      const planned = await page
+        .locator('section[aria-labelledby="today-planned"]')
+        .innerText();
+      const due = await page
+        .locator('section[aria-labelledby="today-due"]')
+        .innerText();
+      assert.match(planned, /write lab report outline/);
+      assert.match(due, /submit lab worksheet/);
+      assert.doesNotMatch(due, /write lab report outline/);
       await context.close();
     }
   );
@@ -113,12 +145,9 @@ if (baseURL) {
         () => document.querySelector("dialog")?.open === false
       );
       const focused = await page.evaluate(() =>
-        document.activeElement?.getAttribute("aria-haspopup")
+        document.activeElement?.getAttribute("data-focus-check")
       );
-      assert.equal(focused, "dialog");
-      await trigger.evaluate(
-        (el) => el.isSameNode(document.activeElement) || true
-      );
+      assert.equal(focused, "more");
       await context.close();
     }
   );
@@ -135,9 +164,9 @@ if (baseURL) {
       );
       assert.equal(
         await page.evaluate(() =>
-          document.activeElement?.getAttribute("aria-haspopup")
+          document.activeElement?.getAttribute("data-focus-check")
         ),
-        "dialog"
+        "more"
       );
       await context.close();
     }
@@ -155,9 +184,9 @@ if (baseURL) {
       );
       assert.equal(
         await page.evaluate(() =>
-          document.activeElement?.getAttribute("aria-haspopup")
+          document.activeElement?.getAttribute("data-focus-check")
         ),
-        "dialog"
+        "more"
       );
       await context.close();
     }
@@ -231,7 +260,7 @@ if (baseURL) {
     async () => {
       const { context, page } = await signIn(baseURL, mobile);
       const expectations = [
-        ["Inbox", "/tasks"],
+        ["Inbox", "/inbox"],
         ["Plan", "/timeline"],
         ["Projects", "/projects"],
         ["Notes", "/notes"],
@@ -296,6 +325,76 @@ if (baseURL) {
       await context.close();
     });
   }
+}
+
+if (baseURL) {
+  await check(
+    "undo: survives navigation from Inbox to Today and back",
+    async () => {
+      const { context, page, errors } = await signIn(baseURL, desktop);
+      const title = `Undo nav ${Date.now()}`;
+      await page.goto(`${baseURL}/inbox`);
+      await page.fill('input[name="title"]', title);
+      await page.keyboard.press("Enter");
+      await page
+        .getByRole("link", { name: `Open ${title}` })
+        .waitFor({ timeout: 15000 });
+      await page.getByRole("button", { name: `Complete ${title}` }).click();
+      const toast = page
+        .locator('[role="status"]')
+        .filter({ hasText: "Completed" });
+      await toast.waitFor({ timeout: 15000 });
+      const rail = page.locator('aside[aria-label="Workbench"]');
+      await rail.getByRole("link", { name: "Today" }).click();
+      await page.waitForURL((url) => url.pathname === "/");
+      await toast.waitFor({ timeout: 15000 });
+      await rail.getByRole("link", { name: "Inbox" }).click();
+      await page.waitForURL((url) => url.pathname === "/inbox");
+      await toast.getByRole("button", { name: "Undo" }).click();
+      await page
+        .getByRole("link", { name: `Open ${title}` })
+        .waitFor({ timeout: 15000 });
+      assert.deepEqual(errors, []);
+      await context.close();
+    }
+  );
+
+  await check("undo: a newer completion replaces the older toast", async () => {
+    const { context, page, errors } = await signIn(baseURL, desktop);
+    const first = `Undo first ${Date.now()}`;
+    const second = `Undo second ${Date.now()}`;
+    await page.goto(`${baseURL}/inbox`);
+    for (const title of [first, second]) {
+      await page.fill('input[name="title"]', title);
+      await page.keyboard.press("Enter");
+      await page
+        .getByRole("link", { name: `Open ${title}` })
+        .waitFor({ timeout: 15000 });
+    }
+    await page.getByRole("button", { name: `Complete ${first}` }).click();
+    await page.getByRole("button", { name: `Complete ${second}` }).click();
+    const toast = page
+      .locator('[role="status"]')
+      .filter({ hasText: "Completed" });
+    await page.waitForFunction(
+      (text) =>
+        [...document.querySelectorAll('[role="status"]')].some(
+          (node) =>
+            node.textContent?.includes("Completed") &&
+            node.textContent.includes(text)
+        ),
+      second,
+      { timeout: 15000 }
+    );
+    assert.equal(await toast.count(), 1);
+    assert.equal((await toast.innerText()).includes(first), false);
+    await toast.getByRole("button", { name: "Undo" }).click();
+    await page
+      .getByRole("link", { name: `Open ${second}` })
+      .waitFor({ timeout: 15000 });
+    assert.deepEqual(errors, []);
+    await context.close();
+  });
 }
 
 if (offURL) {

@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import Link from "next/link";
+import { WorkbenchUndoProvider } from "@/components/workbench/undo-toast";
 import { usePathname } from "next/navigation";
 import {
   CalendarDays,
@@ -423,7 +424,7 @@ export function WorkbenchShell({
             tabIndex={-1}
             className="mx-auto w-full min-w-0 max-w-7xl px-5 py-6 pb-28 focus:outline-none lg:px-8 lg:pb-6"
           >
-            {children}
+            <WorkbenchUndoProvider>{children}</WorkbenchUndoProvider>
           </main>
         </div>
         {inspector ? (

@@ -1,5 +1,6 @@
 "use server";
 
+import { randomUUID } from "node:crypto";
 import { redirect } from "next/navigation";
 import { revalidateWorkspace } from "@/lib/revalidation";
 import { ValidationError } from "@/lib/domain/dates";
@@ -8,10 +9,13 @@ import { requireOwnerAction } from "@/lib/auth/web-session";
 import {
   captureTask,
   completeTask,
+  completeTaskWithUndo,
   createTask,
   deleteTask,
   updateTask
 } from "@/features/tasks/service";
+import { applyTaskUndo, type UndoOutcome } from "@/features/tasks/undo";
+import { parseUndoRecord, type UndoRecord } from "@/lib/undo";
 export type FormState = {
   ok?: boolean;
   message?: string;
@@ -104,6 +108,60 @@ export async function completeTaskAction(
     };
   }
 }
+export type CompleteTaskResult =
+  | { ok: true; resultId: string; message?: string; undo: UndoRecord | null }
+  | { ok: false; message: string; resultId?: never };
+
+/** Completes a task from the Workbench and returns the undo record for the toast. */
+export async function completeTaskWithUndoAction(
+  form: FormData
+): Promise<CompleteTaskResult> {
+  await requireOwnerAction();
+  try {
+    const result = await completeTaskWithUndo(value(form, "id"));
+    if (!result) return { ok: false, message: "This task no longer exists." };
+    revalidateWorkspace();
+    return { ok: true, resultId: randomUUID(), undo: result.undo };
+  } catch {
+    return {
+      ok: false,
+      message: "Could not complete this task. Please try again."
+    };
+  }
+}
+
+const undoMessages: Record<Exclude<UndoOutcome, "restored">, string> = {
+  conflict:
+    "This task changed after it was completed, so the undo was not applied.",
+  invalid:
+    "Undoing this would leave the task with a start date after its deadline, so it was not applied.",
+  missing: "This task no longer exists."
+};
+
+/**
+ * Applies an undo record sent back by the browser. The record is untrusted
+ * input: it is validated before use, and the write is conditional on the row.
+ */
+export async function undoTaskAction(record: unknown): Promise<MutationResult> {
+  await requireOwnerAction();
+  let parsed: UndoRecord;
+  try {
+    parsed = parseUndoRecord(record);
+  } catch {
+    return { ok: false, message: "This change can no longer be undone." };
+  }
+  try {
+    const outcome = await applyTaskUndo(parsed);
+    if (outcome === "restored") {
+      revalidateWorkspace();
+      return mutationSuccess("Completion undone.");
+    }
+    return { ok: false, message: undoMessages[outcome] };
+  } catch {
+    return { ok: false, message: "Could not undo. Please try again." };
+  }
+}
+
 export async function deleteTaskAction(
   form: FormData
 ): Promise<MutationResult> {

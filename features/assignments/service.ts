@@ -87,6 +87,22 @@ export async function updateAssignment(idValue: string, input: unknown) {
     });
   });
 }
+/**
+ * Marks an assignment completed without touching its other fields. Completing
+ * an assignment that is already completed keeps its original completion time.
+ */
+export async function completeAssignment(idValue: string) {
+  const safeId = parse(id, idValue);
+  return prisma.$transaction(async (tx) => {
+    const old = await tx.assignment.findUnique({ where: { id: safeId } });
+    if (!old) return null;
+    if (old.status === "completed") return old;
+    return tx.assignment.update({
+      where: { id: safeId },
+      data: { status: "completed", completedAt: old.completedAt ?? new Date() }
+    });
+  });
+}
 export async function deleteAssignment(idValue: string) {
   const safeId = parse(id, idValue);
   const old = await prisma.assignment.findUnique({ where: { id: safeId } });
