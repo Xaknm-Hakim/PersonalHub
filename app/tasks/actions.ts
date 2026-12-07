@@ -1,7 +1,7 @@
 "use server";
 
 import { redirect } from "next/navigation";
-import { revalidatePath } from "next/cache";
+import { revalidateWorkspace } from "@/lib/revalidation";
 import { ValidationError } from "@/lib/domain/dates";
 import { mutationSuccess, type MutationResult } from "@/lib/mutations";
 import { requireOwnerAction } from "@/lib/auth/web-session";
@@ -55,7 +55,7 @@ export async function quickCaptureTaskAction(
     });
     // Without this the task list on /tasks keeps showing stale results until
     // the user reloads or navigates, which is where filters used to get lost.
-    revalidatePath("/tasks");
+    revalidateWorkspace();
     return { ok: true, message: "Task added.", resultId: task.id };
   } catch (error) {
     return failure(error, form);
@@ -68,7 +68,7 @@ export async function createTaskAction(
   await requireOwnerAction();
   try {
     await createTask(taskValues(form));
-    revalidatePath("/tasks");
+    revalidateWorkspace();
     return mutationSuccess("Task created.");
   } catch (error) {
     return failure(error, form);
@@ -82,7 +82,7 @@ export async function updateTaskAction(
   try {
     if (!(await updateTask(value(form, "id"), taskValues(form))))
       return { message: "This task no longer exists." };
-    revalidatePath("/tasks");
+    revalidateWorkspace();
     return mutationSuccess("Task saved.");
   } catch (error) {
     return failure(error, form);
@@ -95,7 +95,7 @@ export async function completeTaskAction(
   try {
     if (!(await completeTask(value(form, "id"))))
       return { ok: false, message: "This task no longer exists." };
-    revalidatePath("/tasks");
+    revalidateWorkspace();
     return mutationSuccess();
   } catch {
     return {
@@ -111,7 +111,7 @@ export async function deleteTaskAction(
   try {
     if (!(await deleteTask(value(form, "id"))))
       return { ok: false, message: "This task no longer exists." };
-    revalidatePath("/tasks");
+    revalidateWorkspace();
     return mutationSuccess();
   } catch {
     return {
