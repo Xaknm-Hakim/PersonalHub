@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import { useRouter } from "next/navigation";
-import { Command } from "lucide-react";
+import { Command, Search } from "lucide-react";
 import { planTaskAction } from "@/app/planning/actions";
 import { searchWorkspaceAction } from "@/app/search/actions";
 import { completeTaskWithUndoAction } from "@/app/tasks/actions";
@@ -108,7 +108,7 @@ export function PaletteTrigger({
   variant,
   className
 }: {
-  variant: "row" | "icon";
+  variant: "row" | "icon" | "search";
   className?: string;
 }) {
   const open = () => window.dispatchEvent(new Event(openPaletteEvent));
@@ -125,6 +125,22 @@ export function PaletteTrigger({
       >
         <Command className="h-4 w-4" aria-hidden="true" />
       </Button>
+    );
+  }
+  if (variant === "search") {
+    return (
+      <button
+        type="button"
+        onClick={open}
+        title="Open command palette (Cmd K or Ctrl K)"
+        className={cn(
+          "flex min-h-11 w-full items-center gap-2 rounded-md border px-3 text-sm font-medium text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+          className
+        )}
+      >
+        <Search className="h-4 w-4 shrink-0" aria-hidden="true" />
+        <span className="truncate">Search or run a command</span>
+      </button>
     );
   }
   return (

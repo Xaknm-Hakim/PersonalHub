@@ -106,7 +106,7 @@ export default async function TasksPage({
           title="Tasks"
           description={
             wb
-              ? "Every task in one list. Capture from anywhere with the Capture button."
+              ? undefined
               : "Capture work quickly, then add detail only when it helps."
           }
           hideOnMobile
