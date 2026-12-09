@@ -1,5 +1,9 @@
 import { notFound } from "next/navigation";
 import {
+  ContextNoteInspector,
+  findContextNote
+} from "@/components/workbench/context-note-inspector";
+import {
   AssignmentInspector,
   NewTaskInspector,
   ProjectInspector,
@@ -83,7 +87,11 @@ export async function InspectorLayout({
           closeHref={close}
         />
       );
-    else notFound();
+    else {
+      const note = await findContextNote(selection.id);
+      if (!note) notFound();
+      panel = <ContextNoteInspector note={note} closeHref={close} />;
+    }
   } else {
     const start = first(params, "start");
     const due = first(params, "due");

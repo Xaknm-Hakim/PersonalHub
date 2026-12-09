@@ -1,6 +1,9 @@
 import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
-import { closedTaskStatuses } from "@/lib/domain/status";
+import {
+  closedAssignmentStatuses,
+  closedTaskStatuses
+} from "@/lib/domain/status";
 import { addDays, dateOnly } from "@/lib/domain/dates";
 import { planningQuery } from "./service";
 import {
@@ -12,8 +15,15 @@ import {
 } from "./desk";
 
 const closed = [...closedTaskStatuses];
+const closedAssignments = [...closedAssignmentStatuses];
 const at = (value: string) => new Date(`${value}T00:00:00.000Z`);
 const BACKLOG_LIMIT = 60;
+const priorityOrder: Record<string, number> = {
+  urgent: 0,
+  high: 1,
+  medium: 2,
+  low: 3
+};
 
 export type DeskFilters = {
   q?: string;
@@ -72,7 +82,8 @@ export async function planningDeskData(
     week,
     dayItems,
     overdueItems,
-    weekItems
+    weekItems,
+    plannedAssignmentRows
   ] = await Promise.all([
     prisma.task.findMany({
       where: { ...taskFilter, startDate: null },
@@ -105,7 +116,26 @@ export async function planningDeskData(
     }),
     planningQuery({ start: target, end: target }),
     planningQuery({ end: addDays(at(today), -1) }),
-    planningQuery({ start: weekStart, end: weekEnd })
+    planningQuery({ start: weekStart, end: weekEnd }),
+    prisma.assignment.findMany({
+      where: {
+        status: { notIn: closedAssignments },
+        startDate: target,
+        ...(filters.priority ? { priority: filters.priority } : {}),
+        ...(filters.q
+          ? { title: { contains: filters.q, mode: "insensitive" } }
+          : {})
+      },
+      select: {
+        id: true,
+        title: true,
+        courseCode: true,
+        status: true,
+        priority: true,
+        startDate: true,
+        deadline: true
+      }
+    })
   ]);
   const desk = buildDesk({
     day,
@@ -123,7 +153,8 @@ export async function planningDeskData(
     priority: e.priority,
     date: e.date,
     kind: e.entity === "project" ? "target" : "deadline",
-    overdue: e.overdue
+    overdue: e.overdue,
+    startDate: e.startDate
   });
   const commitments = dayItems
     .filter(
@@ -131,6 +162,8 @@ export async function planningDeskData(
         e.entity !== "task" &&
         e.event !== "completed" &&
         !e.closed &&
+        // An assignment planned for this day is listed once, under Planned.
+        !(e.entity === "assignment" && e.startDate === day) &&
         (!filters.priority || e.priority === filters.priority) &&
         (!filters.q || e.title.toLowerCase().includes(filters.q.toLowerCase()))
     )
@@ -159,8 +192,24 @@ export async function planningDeskData(
       )
       .map((e) => e.date)
   });
+  const plannedAssignments = plannedAssignmentRows
+    .map((a) => ({
+      id: a.id,
+      title: `${a.courseCode}: ${a.title}`,
+      status: a.status,
+      priority: a.priority,
+      startDate: dateOnly(a.startDate),
+      dueDate: dateOnly(a.deadline),
+      alsoDue: dateOnly(a.deadline) === day
+    }))
+    .sort(
+      (a, b) =>
+        (priorityOrder[a.priority] ?? 2) - (priorityOrder[b.priority] ?? 2) ||
+        a.title.localeCompare(b.title)
+    );
   return {
     ...desk,
+    plannedAssignments,
     commitments,
     overdue,
     strip,

@@ -6,6 +6,10 @@ import {
 } from "@/app/tasks/actions";
 import { QuickCapture } from "@/components/quick-capture";
 import { DeleteControl } from "@/components/delete-control";
+import {
+  ContextNoteInspector,
+  findContextNote
+} from "@/components/workbench/context-note-inspector";
 import { EditTaskBehavior } from "@/components/edit-task-behavior";
 import { TaskForm } from "@/components/forms/task-form";
 import { MutationForm } from "@/components/mutation-form";
@@ -77,7 +81,10 @@ export default async function TasksPage({
     edit ? taskById(edit) : null,
     findProjects()
   ]);
-  if (edit && !editing) notFound();
+  // In the Workbench a note opened from search or Today shares ?edit= with tasks.
+  const contextNote =
+    wb && edit && !editing ? await findContextNote(edit) : null;
+  if (edit && !editing && !contextNote) notFound();
   const tasks = sortTasks(found, filters.sort);
   const listParams = new URLSearchParams(query);
   const inspectorHref = (selection: { edit: string } | "new" | null) =>
@@ -143,7 +150,7 @@ export default async function TasksPage({
         )}
         <div
           className={
-            editing || creating
+            editing || contextNote || creating
               ? "grid gap-6 xl:grid-cols-[minmax(0,1fr)_380px] xl:items-start"
               : ""
           }
@@ -154,6 +161,14 @@ export default async function TasksPage({
                 task={editing}
                 projects={projects}
                 tags={tags}
+                closeHref={inspectorHref(null)}
+              />
+            </div>
+          ) : null}
+          {contextNote ? (
+            <div className="min-w-0 xl:order-last">
+              <ContextNoteInspector
+                note={contextNote}
                 closeHref={inspectorHref(null)}
               />
             </div>

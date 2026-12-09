@@ -1,4 +1,4 @@
-import { isTaskClosed } from "@/lib/domain/status";
+import { isAssignmentClosed, isTaskClosed } from "@/lib/domain/status";
 import { formatDayShort } from "@/lib/workbench-context";
 
 /**
@@ -42,6 +42,8 @@ export type DeskCommitment = {
   date: string;
   kind: "deadline" | "target";
   overdue: boolean;
+  /** Planned start day of an assignment; null when it has none. */
+  startDate: string | null;
 };
 
 export type Desk = {
@@ -133,7 +135,37 @@ export function checkPlan(
     return {
       ok: false,
       code: "after_deadline",
-      message: `Its deadline is ${formatDayShort(task.dueDate)}, which is before ${formatDayShort(target)}. Choose a day on or before the deadline, or change the deadline in the inspector first. The deadline was not changed.`
+      message: afterDeadlineMessage(task.dueDate, target)
+    };
+  return { ok: true };
+}
+
+function afterDeadlineMessage(deadline: string, target: string) {
+  return `Its deadline is ${formatDayShort(deadline)}, which is before ${formatDayShort(target)}. Choose a day on or before the deadline, or change the deadline in the inspector first. The deadline was not changed.`;
+}
+
+/**
+ * Whether an open assignment can be planned for a day (or unplanned with
+ * null). It follows the assignment rule that the start date must not be after
+ * the deadline, with the same refusal wording as a task. The deadline is
+ * required on an assignment and is never changed by planning.
+ */
+export function checkAssignmentPlan(
+  assignment: { status: string; deadline: string },
+  target: string | null
+): PlanCheck {
+  if (isAssignmentClosed(assignment.status))
+    return {
+      ok: false,
+      code: "closed",
+      message:
+        "This assignment is finished, so it cannot be planned. Reopen it in the inspector to plan it again."
+    };
+  if (target && target > assignment.deadline)
+    return {
+      ok: false,
+      code: "after_deadline",
+      message: afterDeadlineMessage(assignment.deadline, target)
     };
   return { ok: true };
 }
