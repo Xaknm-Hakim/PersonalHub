@@ -75,6 +75,11 @@ export function PlanningDesk({
   strip,
   backlog,
   backlogTotal,
+  backlogOffset,
+  backlogShown,
+  backlogPageSize,
+  backlogNextHref,
+  backlogPrevHref,
   planned,
   deadlines,
   commitments,
@@ -92,6 +97,12 @@ export function PlanningDesk({
   strip: DeskStripView[];
   backlog: DeskRowView[];
   backlogTotal: number;
+  backlogOffset: number;
+  backlogShown: number;
+  backlogPageSize: number;
+  /** Links to the neighbouring pages of the backlog, when there are any. */
+  backlogNextHref?: string;
+  backlogPrevHref?: string;
   planned: DeskRowView[];
   deadlines: DeskRowView[];
   commitments: DeskCommitmentView[];
@@ -396,11 +407,27 @@ export function PlanningDesk({
               ))}
             </ul>
           )}
-          {backlogTotal > backlog.length && (
-            <p className="mt-2 text-xs text-muted-foreground">
-              Showing {backlog.length} of {backlogTotal}. Search or filter to
-              narrow the backlog.
-            </p>
+          {backlogTotal > backlogShown && (
+            <div className="mt-3 flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
+              <span>
+                Showing {backlogOffset + 1}–{backlogOffset + backlogShown} of{" "}
+                {backlogTotal}.
+              </span>
+              {backlogPrevHref && (
+                <Button asChild variant="outline" size="sm">
+                  <Link href={backlogPrevHref} scroll={false}>
+                    Previous {backlogPageSize}
+                  </Link>
+                </Button>
+              )}
+              {backlogNextHref && (
+                <Button asChild variant="outline" size="sm">
+                  <Link href={backlogNextHref} scroll={false}>
+                    Next {backlogPageSize}
+                  </Link>
+                </Button>
+              )}
+            </div>
           )}
         </section>
       </div>

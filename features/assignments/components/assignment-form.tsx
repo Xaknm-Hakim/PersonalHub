@@ -16,6 +16,7 @@ import {
   priorities
 } from "@/lib/constants";
 import { dateInputValue, statusLabel } from "@/lib/utils";
+import { savedList, savedValue } from "@/lib/form-values";
 type Assignment = {
   id: string;
   courseCode: string;
@@ -48,6 +49,9 @@ export function AssignmentForm({
     {} as AssignmentFormState
   );
 
+  const saved = (name: string, fallback = "") =>
+    savedValue(state.values, name, fallback);
+
   const err = (n: string) =>
     state.fields?.[n] && (
       <p className="mt-1 text-xs text-destructive">{state.fields[n]}</p>
@@ -62,7 +66,7 @@ export function AssignmentForm({
             className="mt-1"
             name="courseCode"
             required
-            defaultValue={assignment?.courseCode}
+            defaultValue={saved("courseCode", assignment?.courseCode ?? "")}
           />
           {err("courseCode")}
         </label>
@@ -72,7 +76,7 @@ export function AssignmentForm({
             className="mt-1"
             name="courseName"
             required
-            defaultValue={assignment?.courseName}
+            defaultValue={saved("courseName", assignment?.courseName ?? "")}
           />
           {err("courseName")}
         </label>
@@ -83,7 +87,7 @@ export function AssignmentForm({
           className="mt-1"
           name="title"
           required
-          defaultValue={assignment?.title}
+          defaultValue={saved("title", assignment?.title ?? "")}
         />
         {err("title")}
       </label>
@@ -98,10 +102,13 @@ export function AssignmentForm({
           <Textarea
             name="description"
             placeholder="Description"
-            defaultValue={assignment?.description ?? ""}
+            defaultValue={saved("description", assignment?.description ?? "")}
           />
           <div className="grid grid-cols-3 gap-2">
-            <Select name="type" defaultValue={assignment?.type ?? "assignment"}>
+            <Select
+              name="type"
+              defaultValue={saved("type", assignment?.type ?? "assignment")}
+            >
               {assignmentTypes.map((x) => (
                 <option key={x} value={x}>
                   {statusLabel(x)}
@@ -110,7 +117,10 @@ export function AssignmentForm({
             </Select>
             <Select
               name="status"
-              defaultValue={assignment?.status ?? "not_started"}
+              defaultValue={saved(
+                "status",
+                assignment?.status ?? "not_started"
+              )}
             >
               {assignmentStatuses.map((x) => (
                 <option key={x} value={x}>
@@ -120,7 +130,7 @@ export function AssignmentForm({
             </Select>
             <Select
               name="priority"
-              defaultValue={assignment?.priority ?? "medium"}
+              defaultValue={saved("priority", assignment?.priority ?? "medium")}
             >
               {priorities.map((x) => (
                 <option key={x} value={x}>
@@ -136,7 +146,10 @@ export function AssignmentForm({
                 className="mt-1"
                 type="date"
                 name="startDate"
-                defaultValue={dateInputValue(assignment?.startDate)}
+                defaultValue={saved(
+                  "startDate",
+                  dateInputValue(assignment?.startDate)
+                )}
               />
             </label>
             <label className="text-sm">
@@ -146,7 +159,10 @@ export function AssignmentForm({
                 type="date"
                 name="deadline"
                 required
-                defaultValue={dateInputValue(assignment?.deadline)}
+                defaultValue={saved(
+                  "deadline",
+                  dateInputValue(assignment?.deadline)
+                )}
               />
               {err("deadline")}
             </label>
@@ -161,9 +177,10 @@ export function AssignmentForm({
                     type="checkbox"
                     name="tagIds"
                     value={t.id}
-                    defaultChecked={assignment?.tags?.some?.(
-                      (x: Tag) => x.id === t.id
-                    )}
+                    defaultChecked={
+                      savedList(state.values, "tagIds")?.includes(t.id) ??
+                      assignment?.tags?.some?.((x: Tag) => x.id === t.id)
+                    }
                   />
                   {t.name}
                 </label>

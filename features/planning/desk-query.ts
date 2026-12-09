@@ -15,7 +15,11 @@ const closed = [...closedTaskStatuses];
 const at = (value: string) => new Date(`${value}T00:00:00.000Z`);
 const BACKLOG_LIMIT = 60;
 
-export type DeskFilters = { q?: string; priority?: string };
+export type DeskFilters = {
+  q?: string;
+  priority?: string;
+  backlogPage?: number;
+};
 
 const select = {
   id: true,
@@ -50,6 +54,7 @@ export async function planningDeskData(
   filters: DeskFilters = {}
 ) {
   const target = at(day);
+  const backlogPage = Math.max(1, Math.floor(filters.backlogPage ?? 1));
   const taskFilter: Prisma.TaskWhereInput = {
     status: { notIn: closed },
     ...(filters.q
@@ -75,6 +80,7 @@ export async function planningDeskData(
         { dueDate: { sort: "asc", nulls: "last" } },
         { createdAt: "desc" }
       ],
+      skip: (backlogPage - 1) * BACKLOG_LIMIT,
       take: BACKLOG_LIMIT,
       select
     }),
@@ -159,6 +165,8 @@ export async function planningDeskData(
     overdue,
     strip,
     backlogTotal,
-    backlogShown: desk.backlog.length
+    backlogShown: desk.backlog.length,
+    backlogPage,
+    backlogPageSize: BACKLOG_LIMIT
   };
 }

@@ -179,7 +179,7 @@ export function Inspector({
           "min-w-0 border bg-card text-card-foreground",
           panel
             ? "sticky top-4 max-h-[calc(100vh-2rem)] self-start overflow-y-auto rounded-xl [animation:wb-panel_var(--motion-enter)_ease-out]"
-            : "fixed inset-x-0 bottom-0 z-50 max-h-[88vh] overflow-y-auto rounded-t-2xl border-b-0 pb-[env(safe-area-inset-bottom)] shadow-lg [animation:wb-sheet_var(--motion-enter)_ease-out]"
+            : "fixed inset-x-0 bottom-0 z-50 max-h-[88vh] overflow-y-auto rounded-t-2xl border-b-0 pb-[calc(env(safe-area-inset-bottom)+7rem)] md:pb-[env(safe-area-inset-bottom)] shadow-lg [animation:wb-sheet_var(--motion-enter)_ease-out]"
         )}
       >
         <div className="sticky top-0 z-10 flex items-start gap-2 border-b bg-card px-4 py-3">

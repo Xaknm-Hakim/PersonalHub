@@ -13,6 +13,7 @@ import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { priorities, projectStatuses, projectTypes } from "@/lib/constants";
 import { dateInputValue, statusLabel } from "@/lib/utils";
+import { savedValue } from "@/lib/form-values";
 export function ProjectForm({
   project,
   cancelHref = "/projects"
@@ -25,6 +26,9 @@ export function ProjectForm({
     project ? updateProjectAction : createProjectAction,
     {} as ProjectFormState
   );
+
+  const saved = (name: string, fallback = "") =>
+    savedValue(s.values, name, fallback);
 
   const e = (n: string) =>
     s.fields?.[n] && (
@@ -46,7 +50,7 @@ export function ProjectForm({
           className="mt-1"
           name="title"
           required
-          defaultValue={project?.title}
+          defaultValue={saved("title", project?.title ?? "")}
         />
         {e("title")}
       </label>
@@ -58,17 +62,23 @@ export function ProjectForm({
           <Textarea
             name="description"
             placeholder="Short description"
-            defaultValue={project?.description ?? ""}
+            defaultValue={saved("description", project?.description ?? "")}
           />
           <div className="grid grid-cols-3 gap-2">
-            <Select name="status" defaultValue={project?.status ?? "planned"}>
+            <Select
+              name="status"
+              defaultValue={saved("status", project?.status ?? "planned")}
+            >
               {projectStatuses.map((x) => (
                 <option key={x} value={x}>
                   {statusLabel(x)}
                 </option>
               ))}
             </Select>
-            <Select name="type" defaultValue={project?.type ?? "other"}>
+            <Select
+              name="type"
+              defaultValue={saved("type", project?.type ?? "other")}
+            >
               {projectTypes.map((x) => (
                 <option key={x} value={x}>
                   {statusLabel(x)}
@@ -77,7 +87,7 @@ export function ProjectForm({
             </Select>
             <Select
               name="priority"
-              defaultValue={project?.priority ?? "medium"}
+              defaultValue={saved("priority", project?.priority ?? "medium")}
             >
               {priorities.map((x) => (
                 <option key={x} value={x}>
@@ -90,17 +100,26 @@ export function ProjectForm({
             <Input
               type="date"
               name="startDate"
-              defaultValue={dateInputValue(project?.startDate)}
+              defaultValue={saved(
+                "startDate",
+                dateInputValue(project?.startDate)
+              )}
             />
             <Input
               type="date"
               name="targetDate"
-              defaultValue={dateInputValue(project?.targetDate)}
+              defaultValue={saved(
+                "targetDate",
+                dateInputValue(project?.targetDate)
+              )}
             />
             <Input
               type="date"
               name="completedAt"
-              defaultValue={dateInputValue(project?.completedAt)}
+              defaultValue={saved(
+                "completedAt",
+                dateInputValue(project?.completedAt)
+              )}
             />
           </div>
           {e("targetDate")}
@@ -109,25 +128,25 @@ export function ProjectForm({
             name="repositoryUrl"
             type="url"
             placeholder="Repository URL"
-            defaultValue={project?.repositoryUrl ?? ""}
+            defaultValue={saved("repositoryUrl", project?.repositoryUrl ?? "")}
           />
           <Input
             name="localPath"
             placeholder="Local folder path"
-            defaultValue={project?.localPath ?? ""}
+            defaultValue={saved("localPath", project?.localPath ?? "")}
           />
           <Input
             name="liveUrl"
             type="url"
             placeholder="Live URL"
-            defaultValue={project?.liveUrl ?? ""}
+            defaultValue={saved("liveUrl", project?.liveUrl ?? "")}
           />
           {textFields.map((n) => (
             <Textarea
               key={n}
               name={n}
               placeholder={statusLabel(n)}
-              defaultValue={project?.[n] ?? ""}
+              defaultValue={saved(n, project?.[n] ?? "")}
             />
           ))}
         </div>
