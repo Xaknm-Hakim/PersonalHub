@@ -1,20 +1,15 @@
 name: Workbench release gate
 
-# Path-filtered on pull requests; always full on pushes to the v5 integration
-# branch. It never runs on main, so it cannot change the production deploy path.
+# Design: every pull request to claude/v5-integration receives a completed check
+# named "Workbench release gate", so it can be a required status check and never
+# leaves a documentation-only PR waiting for a run that does not exist. There is
+# deliberately no pull_request paths filter. Instead, the "detect" step decides
+# whether the change is Workbench-relevant: if so the heavy gate runs, otherwise
+# the heavy steps are skipped and the job still finishes green. Pushes to the v5
+# integration branch and manual dispatches always run the full gate. Main is never
+# a trigger, so this workflow cannot change the production deploy path.
 on:
   pull_request:
-    paths:
-      - "app/**"
-      - "components/**"
-      - "features/**"
-      - "lib/**"
-      - "prisma/**"
-      - "scripts/**"
-      - "tests/**"
-      - "package.json"
-      - "package-lock.json"
-      - ".github/workflows/workbench-release-gate.yml"
   push:
     branches:
       - claude/v5-integration
@@ -57,20 +52,75 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+          fetch-depth: 0
+
+      # Decide whether the heavy gate must run. Fail safe: any doubt means relevant.
+      # Relevant paths: app/, components/, features/, lib/, prisma/, scripts/, tests/,
+      # integrations/, docs/workbench-*.md, package.json, package-lock.json,
+      # next.config.*, tsconfig.json, vitest.config.*, and this workflow file.
+      - name: Detect Workbench-relevant changes
+        id: detect
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_HEAD: ${{ github.sha }}
+        run: |
+          set -u
+          relevant=false
+          case "${EVENT_NAME}" in
+            pull_request)
+              base="${PR_BASE}"
+              head="${PR_HEAD}"
+              ;;
+            *)
+              # push and workflow_dispatch are always relevant.
+              base=""
+              head="${PUSH_HEAD}"
+              relevant=true
+              ;;
+          esac
+          if [ "${relevant}" != "true" ]; then
+            if [ -z "${base}" ] || [ -z "${head}" ] || [ -z "${base%%0*}" ]; then
+              relevant=true
+            elif ! files="$(git diff --name-only "${base}" "${head}")"; then
+              echo "git diff failed; treating the change as relevant."
+              relevant=true
+            else
+              while IFS= read -r f; do
+                case "${f}" in
+                  app/* | components/* | features/* | lib/* | prisma/* | scripts/* | tests/* | integrations/*) relevant=true ;;
+                  docs/workbench-*.md) relevant=true ;;
+                  package.json | package-lock.json | tsconfig.json) relevant=true ;;
+                  next.config.* | vitest.config.*) relevant=true ;;
+                  .github/workflows/workbench-release-gate.yml) relevant=true ;;
+                esac
+              done <<EOF_FILES
+          ${files}
+          EOF_FILES
+            fi
+          fi
+          echo "relevant=${relevant}" >> "$GITHUB_OUTPUT"
+          echo "Workbench-relevant: ${relevant}"
 
       - name: Set up Node.js 22
+        if: steps.detect.outputs.relevant == 'true'
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
           cache: npm
 
       - name: Install dependencies
+        if: steps.detect.outputs.relevant == 'true'
         run: npm ci
 
       - name: Install the reviewed Playwright browser
+        if: steps.detect.outputs.relevant == 'true'
         run: npx playwright install --with-deps chromium
 
       - name: Generate a per-run owner password
+        if: steps.detect.outputs.relevant == 'true'
         run: |
           set -eu
           owner="$(openssl rand -hex 24)"
@@ -78,7 +128,12 @@ jobs:
           echo "PERSONALHUB_GATE_OWNER_PASSWORD=${owner}" >> "$GITHUB_ENV"
 
       - name: Run the Workbench release gate
+        if: steps.detect.outputs.relevant == 'true'
         env:
           PERSONALHUB_GATE_DATABASE_URL: postgresql://personalhub:ci-disposable-only@127.0.0.1:5432/personalhub_visual?schema=public
           PERSONALHUB_GATE_LOG: ${{ runner.temp }}/workbench-gate-server.log
         run: sh scripts/workbench-release-gate.sh
+
+      - name: Report skipped gate
+        if: steps.detect.outputs.relevant != 'true'
+        run: echo "No Workbench-relevant changes; the required check passes without running the gate."
