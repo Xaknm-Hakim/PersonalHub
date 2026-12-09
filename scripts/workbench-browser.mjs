@@ -2182,9 +2182,11 @@ if (baseURL) {
         "capture-title-input"
       );
       await page.keyboard.press("Escape");
-      assert.equal(
-        await page.evaluate(() => document.activeElement?.textContent?.trim()),
-        "Commands"
+      // Focus returns to the opener after the close completes, which can be a frame later.
+      await page.waitForFunction(
+        () => document.activeElement?.textContent?.trim() === "Commands",
+        undefined,
+        { timeout: 5000 }
       );
       await context.close();
     }
