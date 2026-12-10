@@ -1349,20 +1349,49 @@ if (baseURL) {
       const same = `Plan same ${stamp}`;
       const split = `Plan split ${stamp}`;
       const create = async (title, startDate, dueDate) => {
-        await page.goto(`${baseURL}/tasks?new=1`);
-        await inspector(page).waitFor({ timeout: 15000 });
-        await taskField(page, "title").fill(title);
-        // Dates live in the collapsed "Advanced details" section of a new task.
-        await inspector(page).getByText("Advanced details").click();
-        await taskField(page, "startDate").fill(startDate);
-        await taskField(page, "dueDate").fill(dueDate);
-        await inspector(page)
-          .getByRole("button", { name: "Create task" })
-          .click();
-        await page
-          .getByText(title, { exact: true })
-          .first()
-          .waitFor({ timeout: 15000 });
+        // Passive diagnostics: record non-GET responses and console errors while
+        // the create flow runs, so a lost save reports what the server returned.
+        const trail = [];
+        const onResponse = (r) => {
+          if (r.request().method() !== "GET")
+            trail.push(
+              `${r.request().method()} ${r.status()} ${new URL(r.url()).pathname}`
+            );
+        };
+        const onConsole = (m) => {
+          if (m.type() === "error")
+            trail.push(`console.error: ${m.text().slice(0, 160)}`);
+        };
+        page.on("response", onResponse);
+        page.on("console", onConsole);
+        try {
+          await page.goto(`${baseURL}/tasks?new=1`);
+          await inspector(page).waitFor({ timeout: 15000 });
+          await taskField(page, "title").fill(title);
+          // Dates live in the collapsed "Advanced details" section of a new task.
+          await inspector(page).getByText("Advanced details").click();
+          await taskField(page, "startDate").fill(startDate);
+          await taskField(page, "dueDate").fill(dueDate);
+          await inspector(page)
+            .getByRole("button", { name: "Create task" })
+            .click();
+          await page
+            .getByText(title, { exact: true })
+            .first()
+            .waitFor({ timeout: 15000 });
+        } catch (error) {
+          const shown = await inspector(page)
+            .innerText({ timeout: 2000 })
+            .catch(() => "(inspector not present)");
+          throw new Error(
+            `${error.message.split("\n")[0]} | url=${page.url()} | ` +
+              `inspector=${JSON.stringify(shown.slice(0, 300))} | ` +
+              `trail=${JSON.stringify(trail)}`
+          );
+        } finally {
+          page.off("response", onResponse);
+          page.off("console", onConsole);
+        }
       };
       await create(same, "2031-03-04", "2031-03-04");
       await create(split, "2031-03-04", "2031-03-10");
