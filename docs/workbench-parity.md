@@ -142,6 +142,6 @@ Open release blockers:
 
 1. Manual screen reader and keyboard acceptance (`docs/workbench-manual-acceptance.md`). Not performed.
 2. Desktop artifact differences that remain by decision: column order (kept), and the artifact's day timeline, estimates, blocks, saved views and drag-and-drop (prototype-only, deferred).
-3. Release gating: the CI workflow runs the gate, but making it a required check on `claude/v5-integration` needs an owner setting in branch protection.
+3. Release gating: the Workbench release gate is a required check on `claude/v5-integration` (branch protection applied and verified). Qualification results and open items are in `docs/workbench-release-record-v5.md`.
 
 Deferred: drag-and-drop, estimates, time blocks, saved views, calendar read-back, undo for assignment planning, planning for overdue assignment rows.
