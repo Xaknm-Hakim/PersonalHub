@@ -1354,10 +1354,13 @@ if (baseURL) {
         const trail = [];
         const onResponse = (r) => {
           if (r.request().method() !== "GET")
-            trail.push(`${r.request().method()} ${r.status()} ${new URL(r.url()).pathname}`);
+            trail.push(
+              `${r.request().method()} ${r.status()} ${new URL(r.url()).pathname}`
+            );
         };
         const onConsole = (m) => {
-          if (m.type() === "error") trail.push(`console.error: ${m.text().slice(0, 160)}`);
+          if (m.type() === "error")
+            trail.push(`console.error: ${m.text().slice(0, 160)}`);
         };
         page.on("response", onResponse);
         page.on("console", onConsole);
