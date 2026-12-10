@@ -157,6 +157,8 @@ export function Inspector({
     return () => document.removeEventListener("keydown", onKey);
   }, [close, panel]);
 
+  const SheetTag = (panel ? "aside" : "div") as "aside";
+
   return (
     <>
       {!panel && (
@@ -168,7 +170,9 @@ export function Inspector({
           className="fixed inset-0 z-40 bg-black/40 [animation:wb-fade_var(--motion-base)_ease-out]"
         />
       )}
-      <aside
+      {/* The phone sheet is a modal dialog, which ARIA does not allow on an aside;
+          the desktop panel stays a complementary landmark. */}
+      <SheetTag
         ref={ref}
         data-inspector-open
         aria-labelledby={headingId}
@@ -214,7 +218,7 @@ export function Inspector({
           </Button>
         </div>
         <div className="space-y-5 p-4">{children}</div>
-      </aside>
+      </SheetTag>
     </>
   );
 }

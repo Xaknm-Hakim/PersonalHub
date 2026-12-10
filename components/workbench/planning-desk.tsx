@@ -274,7 +274,7 @@ export function PlanningDesk({
             </span>
             <span
               className={cn(
-                "text-amber-700 dark:text-amber-300",
+                "text-amber-800 dark:text-amber-300",
                 s.due === 0 && "invisible"
               )}
               aria-hidden="true"
