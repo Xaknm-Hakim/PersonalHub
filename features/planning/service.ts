@@ -6,7 +6,8 @@ import { isOverduePlanningDate, type PlanningEntity } from "./semantics";
 export type PlanningItem = {
   id: string;
   entity: PlanningEntity;
-  event: "due" | "deadline" | "target" | "completed";
+  /** "planned" is a task with a start date and no deadline, shown on its start day. */
+  event: "due" | "deadline" | "target" | "completed" | "planned";
   title: string;
   date: string;
   startDate: string | null;
@@ -165,6 +166,50 @@ export async function planningQuery({
   ].sort(
     (a, b) => a.date.localeCompare(b.date) || a.title.localeCompare(b.title)
   );
+}
+
+/**
+ * Open and closed tasks that have a start date but no deadline. They are
+ * planned for their start day (see the v5.0 date decisions) and are listed
+ * only by surfaces that opt in, so the v4.0 planning queries are unchanged.
+ */
+export async function plannedOnlyTaskItems({
+  start,
+  end,
+  now = new Date()
+}: PlanningRange = {}): Promise<PlanningItem[]> {
+  const today = dateOnly(todayDateOnly(now))!;
+  const within =
+    start || end
+      ? { ...(start ? { gte: start } : {}), ...(end ? { lte: end } : {}) }
+      : undefined;
+  const tasks = await prisma.task.findMany({
+    where: {
+      dueDate: null,
+      startDate: within ?? { not: null }
+    },
+    orderBy: { startDate: "asc" }
+  });
+  return tasks.map((task) => ({
+    ...item(
+      {
+        id: task.id,
+        entity: "task",
+        event: "planned",
+        title: task.title,
+        date: dateOnly(task.startDate)!,
+        startDate: dateOnly(task.startDate),
+        status: task.status,
+        priority: task.priority,
+        group: "Tasks",
+        href: `/tasks?edit=${task.id}`,
+        category: null
+      },
+      today
+    ),
+    // A planned day is not a deadline, so it never counts as overdue.
+    overdue: false
+  }));
 }
 
 export async function planningAttention(now = new Date()) {

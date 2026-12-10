@@ -21,6 +21,8 @@ import {
   priorities
 } from "@/lib/constants";
 import { isClosed } from "@/lib/domain/status";
+import { workbenchEnabled } from "@/lib/workbench";
+import { WorkbenchAssignments } from "@/components/workbench/assignments-workspace";
 import {
   formatDate,
   isBeforeToday,
@@ -37,9 +39,11 @@ export default async function AssignmentsPage({
     status?: string;
     priority?: string;
     edit?: string;
+    new?: string;
   }>;
 }) {
   const params = await searchParams;
+  if (workbenchEnabled()) return <WorkbenchAssignments params={params} />;
   const courses = await assignmentCourses();
   const [assignments, editing, tags] = await Promise.all([
     findAssignments(params),

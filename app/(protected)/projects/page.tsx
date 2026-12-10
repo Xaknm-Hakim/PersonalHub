@@ -1,4 +1,6 @@
 import { ExternalLink } from "lucide-react";
+import { workbenchEnabled } from "@/lib/workbench";
+import { WorkbenchProjects } from "@/components/workbench/projects-workspace";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { deleteProjectAction } from "@/features/projects/actions";
@@ -40,9 +42,11 @@ export default async function ProjectsPage({
     priority?: string;
     sort?: string;
     edit?: string;
+    new?: string;
   }>;
 }) {
   const params = await searchParams;
+  if (workbenchEnabled()) return <WorkbenchProjects params={params} />;
   const [projects, editing] = await Promise.all([
     findProjects({
       q: params.q,

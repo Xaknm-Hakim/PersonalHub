@@ -78,6 +78,13 @@ html.dark {
   color-scheme: dark;
 }
 
+/* Dark theme: --destructive (#8E2F2B) keeps its button fill, but as text on the
+   dark surfaces it is about 1.8:1. Text uses a lighter red, about 5:1 on both
+   dark surfaces. Fills and white button text are unchanged. */
+.dark .text-destructive {
+  color: hsl(4 65% 67%);
+}
+
 body {
   background: hsl(var(--background));
   color: hsl(var(--foreground));
@@ -146,5 +153,61 @@ a {
   .dark input[type="checkbox"]:checked {
     appearance: auto;
     background-image: none;
+  }
+}
+
+/* v5.0 motion tokens. Inert until a Workbench component uses them. */
+html {
+  --motion-fast: 110ms;
+  --motion-base: 165ms;
+  --motion-slow: 200ms;
+  --motion-enter: 240ms;
+}
+
+/* Motion Off, set per browser from the Settings control. */
+html[data-motion="off"] {
+  --motion-fast: 0ms;
+  --motion-base: 0ms;
+  --motion-slow: 0ms;
+  --motion-enter: 0ms;
+}
+
+/*
+ * Motion System follows the operating-system reduce-motion setting. It applies
+ * from the first render, including before any preference is stored, because
+ * an absent or "system" attribute is not "standard" or "off".
+ */
+@media (prefers-reduced-motion: reduce) {
+  html:not([data-motion="standard"]) {
+    --motion-fast: 0ms;
+    --motion-base: 0ms;
+    --motion-slow: 0ms;
+    --motion-enter: 0ms;
+  }
+}
+
+/* v5.0 inspector motion. Durations come from the motion tokens, so Off and
+   reduced motion make these instant. */
+@keyframes wb-fade {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes wb-panel {
+  from {
+    opacity: 0;
+    transform: translateX(12px);
+  }
+}
+@keyframes wb-pop {
+  from {
+    transform: scale(0.97) translateY(4px);
+    opacity: 0;
+  }
+}
+@keyframes wb-sheet {
+  from {
+    transform: translateY(24px);
+    opacity: 0;
   }
 }

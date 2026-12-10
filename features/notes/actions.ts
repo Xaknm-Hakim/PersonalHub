@@ -1,8 +1,11 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { redirect } from "next/navigation";
 import { ValidationError } from "@/lib/domain/dates";
 import { mutationSuccess, type MutationResult } from "@/lib/mutations";
+import { submittedValues, type SubmittedValues } from "@/lib/form-values";
+import { safeInspectorReturn } from "@/lib/workbench-inspector";
 import { requireOwnerAction } from "@/lib/auth/web-session";
 import {
   createNote,
@@ -15,6 +18,8 @@ export type NoteFormState = {
   message?: string;
   fields?: Record<string, string>;
   resultId?: string;
+  /** The submitted values, returned on failure so the form keeps the draft. */
+  values?: SubmittedValues;
 };
 const v = (f: FormData, n: string) => String(f.get(n) ?? "");
 const values = (f: FormData) =>
@@ -27,10 +32,13 @@ const values = (f: FormData) =>
     tagIds: f.getAll("tagIds").map(String)
   }) as NoteInput;
 
-const fail = (e: unknown): NoteFormState =>
+const fail = (e: unknown, form: FormData): NoteFormState =>
   e instanceof ValidationError
-    ? { message: e.message, fields: e.fields }
-    : { message: "Could not save this note. Please try again." };
+    ? { message: e.message, fields: e.fields, values: submittedValues(form) }
+    : {
+        message: "Could not save this note. Please try again.",
+        values: submittedValues(form)
+      };
 export async function createNoteAction(
   _: NoteFormState,
   f: FormData
@@ -41,7 +49,7 @@ export async function createNoteAction(
     revalidatePath("/notes");
     return mutationSuccess("Note created.");
   } catch (e) {
-    return fail(e);
+    return fail(e, f);
   }
 }
 export async function updateNoteAction(
@@ -55,7 +63,7 @@ export async function updateNoteAction(
     revalidatePath("/notes");
     return mutationSuccess("Note saved.");
   } catch (e) {
-    return fail(e);
+    return fail(e, f);
   }
 }
 export async function deleteNoteAction(f: FormData): Promise<MutationResult> {
@@ -71,4 +79,17 @@ export async function deleteNoteAction(f: FormData): Promise<MutationResult> {
       message: "Could not delete this note. Please try again."
     };
   }
+}
+
+/**
+ * Deletes from the Workbench inspector. On success the server redirects back to
+ * the list the inspector was opened from, so the removed item's ?edit= never
+ * re-renders. Deletion is permanent and confirmed in the browser first.
+ */
+export async function deleteNoteFromInspectorAction(
+  form: FormData
+): Promise<MutationResult> {
+  const result = await deleteNoteAction(form);
+  if (!result.ok) return result;
+  redirect(safeInspectorReturn(String(form.get("returnTo") ?? ""), "/notes"));
 }
