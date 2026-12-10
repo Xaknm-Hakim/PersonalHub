@@ -39,7 +39,7 @@ export function WorkbenchRow({ row }: { row: WorkbenchRowData }) {
           href={row.href}
           scroll={false}
           data-inspector-link={row.inspectId ?? row.id}
-          className="block break-words rounded text-sm font-medium hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="flex min-h-11 items-center break-words rounded text-sm font-medium hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:block md:min-h-0"
           aria-label={`Open ${row.title}`}
         >
           {row.title}

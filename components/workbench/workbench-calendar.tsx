@@ -88,7 +88,7 @@ function EntryLink({
       scroll={false}
       data-inspector-link={entry.inspectId}
       className={cn(
-        "block rounded-md border border-l-4 px-2 py-1 text-xs hover:brightness-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        "flex min-h-11 items-center rounded-md border border-l-4 px-2 py-1 text-xs hover:brightness-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:block md:min-h-0",
         style.box,
         entry.overdue && "border-destructive",
         entry.closed && "opacity-70"
