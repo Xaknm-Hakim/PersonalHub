@@ -338,7 +338,7 @@ export function WorkbenchShell({
       <div className="min-h-screen lg:grid lg:grid-cols-[72px_minmax(0,1fr)]">
         <a
           href="#main"
-          className="sr-only z-50 rounded-md bg-card px-3 py-2 text-sm font-medium shadow focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:outline-none focus:ring-2 focus:ring-ring"
+          className="sr-only z-50 rounded-md bg-card px-3 py-2 text-sm font-medium shadow focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:inline-flex focus:min-h-11 focus:items-center focus:outline-none focus:ring-2 focus:ring-ring"
         >
           Skip to content
         </a>

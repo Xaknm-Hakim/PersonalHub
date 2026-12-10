@@ -128,7 +128,7 @@ export async function WorkbenchToday({
                       href={open(entry.id)}
                       scroll={false}
                       data-inspector-link={entry.id}
-                      className="block break-words rounded text-sm font-medium hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      className="flex min-h-11 items-center break-words rounded text-sm font-medium hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:block md:min-h-0"
                     >
                       {entry.title}
                     </Link>

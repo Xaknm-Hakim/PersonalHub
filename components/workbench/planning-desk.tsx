@@ -691,7 +691,7 @@ function DeskRow({
           scroll={false}
           data-inspector-link={row.id}
           aria-label={`Open ${row.title}`}
-          className="block break-words rounded text-sm font-medium hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="flex min-h-11 items-center break-words rounded text-sm font-medium hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:block md:min-h-0"
         >
           {row.title}
         </Link>
@@ -900,7 +900,7 @@ function ReadOnlyRow({
           scroll={false}
           data-inspector-link={id}
           aria-label={`Open ${title}`}
-          className="block break-words rounded text-sm font-medium hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="flex min-h-11 items-center break-words rounded text-sm font-medium hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:block md:min-h-0"
         >
           {title}
         </Link>

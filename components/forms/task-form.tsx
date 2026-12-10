@@ -148,7 +148,10 @@ export function TaskForm({
             <legend className="text-sm font-medium">Tags</legend>
             <div className="mt-1 flex flex-wrap gap-3">
               {tags.map((t) => (
-                <label key={t.id} className="text-sm">
+                <label
+                  key={t.id}
+                  className="inline-flex min-h-11 items-center text-sm md:min-h-0"
+                >
                   <input
                     className="mr-1"
                     type="checkbox"
