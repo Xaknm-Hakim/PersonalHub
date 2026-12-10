@@ -1578,14 +1578,21 @@ if (baseURL) {
     "calendar: a day opens New task in the inspector with that day prefilled, and an item opens in place",
     async () => {
       const { context, page, errors } = await signIn(baseURL, desktop);
+      // The week view starts on Sunday, so dayKey(1) and a day three away are in
+      // the same week only when the weekday is Sunday to Wednesday. Pick the
+      // other day three away (back on Thu to Sat, forward on Sun to Wed), so the
+      // target always stays in dayKey(1)'s week on any weekday.
+      const weekdayOfDay1 = atDay(1).getUTCDay();
+      const targetOffset = weekdayOfDay1 >= 3 ? -3 : 3;
+      const targetKey = dayKey(1 + targetOffset);
       await page.goto(`${baseURL}/calendar?view=week&date=${dayKey(1)}`);
       await page
-        .getByRole("link", { name: `Add task on ${dayKey(3)}` })
+        .getByRole("link", { name: `Add task on ${targetKey}` })
         .click();
       await inspector(page).waitFor({ timeout: 15000 });
       assert.equal(
         await inspector(page).locator('[name="dueDate"]').inputValue(),
-        dayKey(3)
+        targetKey
       );
       const url = new URL(page.url());
       assert.equal(url.pathname, "/calendar");
