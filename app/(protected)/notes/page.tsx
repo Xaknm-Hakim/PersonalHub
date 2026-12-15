@@ -1,4 +1,6 @@
 import Link from "next/link";
+import { workbenchEnabled } from "@/lib/workbench";
+import { WorkbenchNotes } from "@/components/workbench/notes-workspace";
 import { notFound } from "next/navigation";
 import { deleteNoteAction } from "@/features/notes/actions";
 import { NoteForm } from "@/features/notes/components/note-form";
@@ -20,9 +22,15 @@ import { formatDate } from "@/lib/utils";
 export default async function NotesPage({
   searchParams
 }: {
-  searchParams: Promise<{ q?: string; tag?: string; edit?: string }>;
+  searchParams: Promise<{
+    q?: string;
+    tag?: string;
+    edit?: string;
+    new?: string;
+  }>;
 }) {
   const params = await searchParams;
+  if (workbenchEnabled()) return <WorkbenchNotes params={params} />;
   const query = params.q?.trim();
   const [notes, editing, tasks, assignments, projects, tags] =
     await Promise.all([

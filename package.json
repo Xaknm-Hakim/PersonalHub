@@ -24,6 +24,7 @@
     "test:browser": "tsx scripts/test-browser.ts",
     "test:browser:palette": "node scripts/browser-palette.mjs",
     "test:browser:regression": "node scripts/browser-regression.mjs",
+    "test:browser:workbench": "node scripts/workbench-browser.mjs",
     "owner:bootstrap": "tsx scripts/bootstrap-owner.ts",
     "audit:production": "tsx scripts/audit-production.ts"
   },

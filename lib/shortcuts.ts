@@ -1,4 +1,8 @@
-import { captureHref, navItems } from "@/lib/navigation";
+import {
+  buildPaletteRegistry,
+  buildWorkbenchRegistry
+} from "@/lib/command-registry";
+import { captureHref } from "@/lib/navigation";
 
 /** Browser preference that turns single-key shortcuts on. Off by default. */
 export const singleKeyPreferenceKey = "personalhub-single-key-shortcuts";
@@ -26,8 +30,10 @@ export type PaletteCommand = {
   /** Single-key hint shown beside the command when shortcuts are on. */
   hint?: string;
   href?: string;
-  action?: "toggle-single-key";
+  action?: PaletteAction;
 };
+
+export type PaletteAction = "toggle-single-key" | "open-capture";
 
 const nonTextInputTypes = new Set([
   "button",
@@ -92,33 +98,42 @@ export function singleKeyDestination(key: string): string | undefined {
   }
 }
 
+/** What a single key does in the Workbench. Navigation and opening overlays only. */
+export type WorkbenchKeyTarget =
+  | { kind: "href"; href: string }
+  | { kind: "capture" }
+  | { kind: "palette" };
+
+export function workbenchSingleKey(
+  key: string
+): WorkbenchKeyTarget | undefined {
+  switch (key) {
+    case "c":
+    case "n":
+      return { kind: "capture" };
+    case "/":
+      return { kind: "palette" };
+    case "d":
+      return { kind: "href", href: "/" };
+    case "i":
+      return { kind: "href", href: "/inbox" };
+    case "p":
+      return { kind: "href", href: "/planning" };
+    case "t":
+      return { kind: "href", href: "/tasks" };
+    default:
+      return undefined;
+  }
+}
+
 export function paletteCommands(singleKeyOn: boolean): PaletteCommand[] {
-  const hints: Record<string, string> = {
-    "/": "d",
-    "/tasks": "t"
-  };
-  const navCommands: PaletteCommand[] = navItems.map((item) => ({
-    id: `go:${item.href}`,
-    label: `Go to ${item.label}`,
-    href: item.href,
-    hint: singleKeyOn ? hints[item.href] : undefined
-  }));
-  return [
-    ...navCommands,
-    {
-      id: "capture",
-      label: "Capture a task",
-      href: captureHref,
-      hint: singleKeyOn ? "c" : undefined
-    },
-    {
-      id: "single-key",
-      label: singleKeyOn
-        ? "Turn single-key shortcuts off"
-        : "Turn single-key shortcuts on",
-      action: "toggle-single-key"
-    }
-  ];
+  return buildPaletteRegistry(singleKeyOn).list();
+}
+
+export function workbenchPaletteCommands(
+  singleKeyOn: boolean
+): PaletteCommand[] {
+  return buildWorkbenchRegistry(singleKeyOn).list();
 }
 
 export function filterCommands(

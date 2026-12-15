@@ -177,6 +177,8 @@ export function planTaskFilterPersistence(input: {
   explicit: boolean;
   reset: boolean;
   edit?: string;
+  /** The inspector is open in create mode (`?new=1`). */
+  create?: boolean;
   /** Validated calendar date from the page, kept through a restore. */
   due?: string;
   /** Fragment such as #quick-title, kept through a restore. */
@@ -189,6 +191,7 @@ export function planTaskFilterPersistence(input: {
   if (!saved) return { storage: "keep" };
   const next = new URLSearchParams(saved);
   if (input.edit) next.set("edit", input.edit);
+  else if (input.create) next.set("new", "1");
   if (input.due) next.set("due", input.due);
   return { storage: "keep", replace: `/tasks?${next}${input.hash ?? ""}` };
 }
@@ -218,6 +221,7 @@ export function applyTaskFilterPersistence(
     explicit: boolean;
     reset: boolean;
     edit?: string;
+    create?: boolean;
     due?: string;
     hash?: string;
   },

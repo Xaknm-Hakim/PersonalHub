@@ -1,6 +1,10 @@
 import { addDays, addMonths, todayDateOnly } from "@/lib/domain/dates";
 import { parsePlanningMonth } from "@/features/planning/semantics";
-import { planningQuery, type PlanningItem } from "@/features/planning/service";
+import {
+  planningQuery,
+  plannedOnlyTaskItems,
+  type PlanningItem
+} from "@/features/planning/service";
 
 export type TimelineFilters = {
   month?: string;
@@ -8,7 +12,15 @@ export type TimelineFilters = {
   type?: string;
   status?: string;
 };
-export async function timelineItems(filters: TimelineFilters = {}) {
+export type TimelineOptions = {
+  /** Workbench only: include tasks that are planned for a start day without a deadline. */
+  includePlanned?: boolean;
+};
+
+export async function timelineItems(
+  filters: TimelineFilters = {},
+  options: TimelineOptions = {}
+) {
   const today = todayDateOnly();
   const month =
     parsePlanningMonth(filters.month) ??
@@ -26,6 +38,8 @@ export async function timelineItems(filters: TimelineFilters = {}) {
         ? undefined
         : addDays(addMonths(month, 1), -1);
   const entries = await planningQuery({ start, end });
+  if (options.includePlanned)
+    entries.push(...(await plannedOnlyTaskItems({ start, end })));
   return {
     start,
     end,

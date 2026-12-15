@@ -17,6 +17,8 @@ import {
   type CalendarView
 } from "@/lib/calendar-view";
 import { dateOnly, todayDateOnly } from "@/lib/domain/dates";
+import { WorkbenchCalendar } from "@/components/workbench/workbench-calendar";
+import { workbenchEnabled } from "@/lib/workbench";
 
 export const dynamic = "force-dynamic";
 
@@ -55,6 +57,7 @@ export default async function CalendarPage({
   searchParams: Promise<Params>;
 }) {
   const params = await searchParams;
+  if (workbenchEnabled()) return <WorkbenchCalendar params={params} />;
   const view = parseView(params.view);
   const today = todayDateOnly();
   // Without a date or legacy month, week view opens on the current week and

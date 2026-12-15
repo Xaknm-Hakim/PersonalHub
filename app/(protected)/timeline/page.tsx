@@ -10,6 +10,26 @@ import { addMonths, dateOnly, todayDateOnly } from "@/lib/domain/dates";
 import type { PlanningItem } from "@/features/planning/service";
 import { formatDate, priorityClass, statusLabel } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
+import { workbenchEnabled } from "@/lib/workbench";
+import {
+  assignmentStatuses,
+  projectStatuses,
+  taskStatuses
+} from "@/lib/domain/status";
+
+/** Every status the three planning entities can hold, once each, for the filter. */
+const allStatuses = [
+  ...new Set([...taskStatuses, ...assignmentStatuses, ...projectStatuses])
+];
+const legacyStatuses = [
+  "todo",
+  "doing",
+  "not_started",
+  "in_progress",
+  "active",
+  "paused",
+  "completed"
+];
 
 const monthKey = (date: Date) => date.toISOString().slice(0, 7);
 
@@ -38,7 +58,8 @@ export default async function TimelinePage({
   searchParams: Promise<TimelineFilters>;
 }) {
   const params = await searchParams;
-  const result = await timelineItems(params);
+  const workbench = workbenchEnabled();
+  const result = await timelineItems(params, { includePlanned: workbench });
   const range = params.range ?? "this_month";
   const today = todayDateOnly();
   const todayKey = dateOnly(today)!;
@@ -87,13 +108,11 @@ export default async function TimelinePage({
         </Select>
         <Select name="status" defaultValue={params.status ?? ""}>
           <option value="">All statuses</option>
-          <option value="todo">Todo</option>
-          <option value="doing">Doing</option>
-          <option value="not_started">Not started</option>
-          <option value="in_progress">In progress</option>
-          <option value="active">Active</option>
-          <option value="paused">Paused</option>
-          <option value="completed">Completed</option>
+          {(workbench ? allStatuses : legacyStatuses).map((x) => (
+            <option key={x} value={x}>
+              {statusLabel(x)}
+            </option>
+          ))}
         </Select>
         <Select name="range" defaultValue={range}>
           <option value="this_week">This week</option>
@@ -138,7 +157,10 @@ export default async function TimelinePage({
                       <div className="min-w-0">
                         <p className="font-medium">{item.title}</p>
                         <p className="text-sm text-muted-foreground">
-                          {item.group.replace(/s$/, "")} · {item.event}
+                          {item.group.replace(/s$/, "")} ·{" "}
+                          {item.event === "planned"
+                            ? "planned start"
+                            : item.event}
                           {item.startDate
                             ? ` · starts ${formatDate(item.startDate)}`
                             : ""}

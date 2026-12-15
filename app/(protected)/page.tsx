@@ -8,11 +8,18 @@ import {
   dashboardData,
   STALE_PROJECT_AGE_DAYS
 } from "@/features/dashboard/service";
+import { WorkbenchToday } from "@/components/workbench/workbench-today";
+import { workbenchEnabled } from "@/lib/workbench";
 import { formatDate, priorityClass, statusLabel } from "@/lib/utils";
 
 export const dynamic = "force-dynamic";
 
-export default async function DashboardPage() {
+export default async function DashboardPage({
+  searchParams
+}: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
+  if (workbenchEnabled()) return <WorkbenchToday params={await searchParams} />;
   const dashboard = await dashboardData();
   return (
     <>

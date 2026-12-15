@@ -1,8 +1,11 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { redirect } from "next/navigation";
 import { ValidationError } from "@/lib/domain/dates";
 import { mutationSuccess, type MutationResult } from "@/lib/mutations";
+import { submittedValues, type SubmittedValues } from "@/lib/form-values";
+import { safeInspectorReturn } from "@/lib/workbench-inspector";
 import { requireOwnerAction } from "@/lib/auth/web-session";
 import {
   createProject,
@@ -15,6 +18,8 @@ export type ProjectFormState = {
   message?: string;
   fields?: Record<string, string>;
   resultId?: string;
+  /** The submitted values, returned on failure so the form keeps the draft. */
+  values?: SubmittedValues;
 };
 const v = (f: FormData, n: string) => String(f.get(n) ?? "");
 const values = (f: FormData) =>
@@ -37,10 +42,13 @@ const values = (f: FormData) =>
     lessonsLearned: v(f, "lessonsLearned") || null
   }) as ProjectInput;
 
-const fail = (e: unknown): ProjectFormState =>
+const fail = (e: unknown, form: FormData): ProjectFormState =>
   e instanceof ValidationError
-    ? { message: e.message, fields: e.fields }
-    : { message: "Could not save this project. Please try again." };
+    ? { message: e.message, fields: e.fields, values: submittedValues(form) }
+    : {
+        message: "Could not save this project. Please try again.",
+        values: submittedValues(form)
+      };
 export async function createProjectAction(
   _: ProjectFormState,
   f: FormData
@@ -51,7 +59,7 @@ export async function createProjectAction(
     revalidatePath("/projects");
     return mutationSuccess("Project created.");
   } catch (e) {
-    return fail(e);
+    return fail(e, f);
   }
 }
 export async function updateProjectAction(
@@ -65,7 +73,7 @@ export async function updateProjectAction(
     revalidatePath("/projects");
     return mutationSuccess("Project saved.");
   } catch (e) {
-    return fail(e);
+    return fail(e, f);
   }
 }
 export async function deleteProjectAction(
@@ -83,4 +91,19 @@ export async function deleteProjectAction(
       message: "Could not delete this project. Please try again."
     };
   }
+}
+
+/**
+ * Deletes from the Workbench inspector. On success the server redirects back to
+ * the list the inspector was opened from, so the removed item's ?edit= never
+ * re-renders. Deletion is permanent and confirmed in the browser first.
+ */
+export async function deleteProjectFromInspectorAction(
+  form: FormData
+): Promise<MutationResult> {
+  const result = await deleteProjectAction(form);
+  if (!result.ok) return result;
+  redirect(
+    safeInspectorReturn(String(form.get("returnTo") ?? ""), "/projects")
+  );
 }

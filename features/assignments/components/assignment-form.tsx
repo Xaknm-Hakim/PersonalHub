@@ -16,6 +16,7 @@ import {
   priorities
 } from "@/lib/constants";
 import { dateInputValue, statusLabel } from "@/lib/utils";
+import { savedList, savedValue } from "@/lib/form-values";
 type Assignment = {
   id: string;
   courseCode: string;
@@ -32,15 +33,24 @@ type Assignment = {
 type Tag = { id: string; name: string };
 export function AssignmentForm({
   assignment,
-  tags
+  tags,
+  cancelHref = "/assignments",
+  expanded = false
 }: {
+  /** Opens the details section on create, for the Workbench inspector (the deadline lives there). */
+  expanded?: boolean;
   assignment: Assignment;
   tags: Tag[];
+  /** Where Cancel returns to; the Workbench passes the list with its filters. */
+  cancelHref?: string;
 }) {
   const [state, action, pending] = useActionState(
     assignment ? updateAssignmentAction : createAssignmentAction,
     {} as AssignmentFormState
   );
+
+  const saved = (name: string, fallback = "") =>
+    savedValue(state.values, name, fallback);
 
   const err = (n: string) =>
     state.fields?.[n] && (
@@ -56,7 +66,7 @@ export function AssignmentForm({
             className="mt-1"
             name="courseCode"
             required
-            defaultValue={assignment?.courseCode}
+            defaultValue={saved("courseCode", assignment?.courseCode ?? "")}
           />
           {err("courseCode")}
         </label>
@@ -66,7 +76,7 @@ export function AssignmentForm({
             className="mt-1"
             name="courseName"
             required
-            defaultValue={assignment?.courseName}
+            defaultValue={saved("courseName", assignment?.courseName ?? "")}
           />
           {err("courseName")}
         </label>
@@ -77,11 +87,14 @@ export function AssignmentForm({
           className="mt-1"
           name="title"
           required
-          defaultValue={assignment?.title}
+          defaultValue={saved("title", assignment?.title ?? "")}
         />
         {err("title")}
       </label>
-      <details open={!!assignment} className="rounded-md border p-3">
+      <details
+        open={!!assignment || expanded}
+        className="rounded-md border p-3"
+      >
         <summary className="cursor-pointer text-sm font-medium">
           Additional details
         </summary>
@@ -89,10 +102,13 @@ export function AssignmentForm({
           <Textarea
             name="description"
             placeholder="Description"
-            defaultValue={assignment?.description ?? ""}
+            defaultValue={saved("description", assignment?.description ?? "")}
           />
           <div className="grid grid-cols-3 gap-2">
-            <Select name="type" defaultValue={assignment?.type ?? "assignment"}>
+            <Select
+              name="type"
+              defaultValue={saved("type", assignment?.type ?? "assignment")}
+            >
               {assignmentTypes.map((x) => (
                 <option key={x} value={x}>
                   {statusLabel(x)}
@@ -101,7 +117,10 @@ export function AssignmentForm({
             </Select>
             <Select
               name="status"
-              defaultValue={assignment?.status ?? "not_started"}
+              defaultValue={saved(
+                "status",
+                assignment?.status ?? "not_started"
+              )}
             >
               {assignmentStatuses.map((x) => (
                 <option key={x} value={x}>
@@ -111,7 +130,7 @@ export function AssignmentForm({
             </Select>
             <Select
               name="priority"
-              defaultValue={assignment?.priority ?? "medium"}
+              defaultValue={saved("priority", assignment?.priority ?? "medium")}
             >
               {priorities.map((x) => (
                 <option key={x} value={x}>
@@ -127,7 +146,10 @@ export function AssignmentForm({
                 className="mt-1"
                 type="date"
                 name="startDate"
-                defaultValue={dateInputValue(assignment?.startDate)}
+                defaultValue={saved(
+                  "startDate",
+                  dateInputValue(assignment?.startDate)
+                )}
               />
             </label>
             <label className="text-sm">
@@ -137,7 +159,10 @@ export function AssignmentForm({
                 type="date"
                 name="deadline"
                 required
-                defaultValue={dateInputValue(assignment?.deadline)}
+                defaultValue={saved(
+                  "deadline",
+                  dateInputValue(assignment?.deadline)
+                )}
               />
               {err("deadline")}
             </label>
@@ -152,9 +177,10 @@ export function AssignmentForm({
                     type="checkbox"
                     name="tagIds"
                     value={t.id}
-                    defaultChecked={assignment?.tags?.some?.(
-                      (x: Tag) => x.id === t.id
-                    )}
+                    defaultChecked={
+                      savedList(state.values, "tagIds")?.includes(t.id) ??
+                      assignment?.tags?.some?.((x: Tag) => x.id === t.id)
+                    }
                   />
                   {t.name}
                 </label>
@@ -184,7 +210,7 @@ export function AssignmentForm({
         </Button>
         {assignment && (
           <Button asChild variant="outline">
-            <Link href="/assignments">Cancel</Link>
+            <Link href={cancelHref}>Cancel</Link>
           </Button>
         )}
       </div>
