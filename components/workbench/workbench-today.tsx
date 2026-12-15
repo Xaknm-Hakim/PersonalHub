@@ -23,6 +23,7 @@ import {
 import { formatDate, priorityClass, statusLabel } from "@/lib/utils";
 import { inspectHref } from "@/lib/workbench-context";
 import type { RawParams } from "@/lib/workbench-inspector";
+import { MotionList } from "@/components/workbench/motion";
 
 const label = { task: "Task", assignment: "Assignment", project: "Project" };
 /** Project target and completion items carry a suffix after the project id. */
@@ -117,10 +118,11 @@ export async function WorkbenchToday({
             The latest finished work. Reopen a task to put it back on your list.
           </p>
           {dashboard.recentCompleted.length > 0 ? (
-            <ul className="divide-y rounded-xl border bg-card">
+            <MotionList className="divide-y rounded-xl border bg-card">
               {dashboard.recentCompleted.map((entry) => (
                 <li
                   key={`${entry.entity}-${entry.id}`}
+                  data-key={`${entry.entity}-${entry.id}`}
                   className="flex flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2"
                 >
                   <div className="min-w-0 flex-1 basis-56">
@@ -141,7 +143,7 @@ export async function WorkbenchToday({
                   )}
                 </li>
               ))}
-            </ul>
+            </MotionList>
           ) : (
             <p className="rounded-xl border border-dashed bg-muted/30 px-4 py-3 text-sm text-muted-foreground">
               Nothing completed yet.

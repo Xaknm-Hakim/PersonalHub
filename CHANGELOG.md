@@ -2,6 +2,18 @@
 
 All notable changes to PersonalHub are recorded here. Versions follow the product release number; `package.json` carries the same value.
 
+## [5.0.1] - 2026-12-15
+
+Motion fix for the Workbench. Motion only, with no layout or feature changes.
+
+### Changed
+
+- Lists (Today, Tasks, Plan and Backlog) glide rows to new positions, fade in new rows, and leave a short ghost for removed or completed rows.
+- Segmented controls (Planned/Backlog, calendar Week/Month) use a sliding selection.
+- The Plan Move disclosure opens and closes with a height transition.
+- The undo toast enters and exits with motion.
+- Reduced motion keeps short opacity fades (90 ms or less) and removes the travel, instead of turning motion off.
+
 ## [5.0.0] - 2026-12-15
 
 The Workbench release. The Workbench is behind the `PERSONALHUB_WORKBENCH` flag, which is off by default. With the flag off, v4.0 behaviour is unchanged.

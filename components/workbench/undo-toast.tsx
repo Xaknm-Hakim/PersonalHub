@@ -13,6 +13,7 @@ import { undoTaskAction } from "@/app/tasks/actions";
 import { Button } from "@/components/ui/button";
 import type { UndoRecord } from "@/lib/undo";
 import { describeUndo, listLabels } from "@/lib/undo-copy";
+import { useExitingValue } from "@/components/workbench/motion";
 
 type PendingUndo = {
   /** Identifies one completion. Responses for an older id never touch a newer one. */
@@ -118,9 +119,11 @@ function UndoToast({
   onError: (id: number, message: string) => void;
 }) {
   const [isPending, startTransition] = useTransition();
-  if (!pending) return null;
-  const { id, record } = pending;
-  const copy = describeUndo(record, pending.notRestored);
+  const shown = useExitingValue(pending);
+  if (!shown) return null;
+  const exiting = pending === null;
+  const { id, record } = shown;
+  const copy = describeUndo(record, shown.notRestored);
   const undo = () =>
     startTransition(async () => {
       if (!record) return;
@@ -133,19 +136,21 @@ function UndoToast({
       role="status"
       aria-live="polite"
       data-layer-exempt
-      className="fixed inset-x-3 bottom-20 z-[60] mx-auto flex max-w-md items-center gap-3 rounded-xl border bg-card px-4 py-3 text-sm shadow-lg md:bottom-6"
+      className={`fixed inset-x-3 bottom-20 z-[60] mx-auto flex max-w-md items-center gap-3 rounded-xl border bg-card px-4 py-3 text-sm shadow-lg md:bottom-6 ${exiting ? "wb-toast-exit pointer-events-none" : "wb-toast-enter"}`}
+      aria-hidden={exiting ? true : undefined}
+      inert={exiting ? true : undefined}
     >
       <div className="min-w-0 flex-1">
         <p className="break-words">
-          {pending.error ? (
-            <span className="text-destructive">{pending.error}</span>
+          {shown.error ? (
+            <span className="text-destructive">{shown.error}</span>
           ) : (
             <>
-              {pending.verb} &ldquo;{pending.title}&rdquo;.
+              {shown.verb} &ldquo;{shown.title}&rdquo;.
             </>
           )}
         </p>
-        {!pending.error && (
+        {!shown.error && (
           <p className="break-words text-xs text-muted-foreground">
             {copy.canUndo ? `Undo restores ${listLabels(copy.restores)}.` : ""}
             {copy.keeps.length > 0

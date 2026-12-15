@@ -1,6 +1,6 @@
 {
   "name": "personalhub",
-  "version": "5.0.0",
+  "version": "5.0.1",
   "private": true,
   "scripts": {
     "dev": "dotenv -e .env.overhaul -- ./scripts/with-overhaul-env.sh next dev",

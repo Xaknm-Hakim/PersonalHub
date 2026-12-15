@@ -4,6 +4,7 @@ import { MutationForm } from "@/components/mutation-form";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { CompleteTaskButton } from "@/components/workbench/complete-task-button";
+import { MotionList } from "@/components/workbench/motion";
 import { formatDate, priorityClass } from "@/lib/utils";
 
 export type WorkbenchRowData = {
@@ -32,6 +33,7 @@ export function WorkbenchRow({ row }: { row: WorkbenchRowData }) {
   ].filter(Boolean);
   return (
     <li
+      data-key={`${row.kind ?? ""}${row.id}`}
       className={`flex flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2 ${row.overdue ? "border-l-2 border-l-destructive" : ""}`}
     >
       <div className="min-w-0 flex-1 basis-0 md:basis-56">
@@ -106,11 +108,11 @@ export function WorkbenchSection({
         <p className="mb-2 text-xs text-muted-foreground">{note}</p>
       )}
       {rows.length > 0 ? (
-        <ul className="divide-y rounded-xl border bg-card">
+        <MotionList className="divide-y rounded-xl border bg-card">
           {rows.map((row) => (
             <WorkbenchRow key={`${row.kind ?? ""}${row.id}`} row={row} />
           ))}
-        </ul>
+        </MotionList>
       ) : (
         <p className="rounded-xl border border-dashed bg-muted/30 px-4 py-3 text-sm text-muted-foreground">
           {empty}

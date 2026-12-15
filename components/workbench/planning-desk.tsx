@@ -21,6 +21,11 @@ import {
   formatDayShort,
   shiftDayKey
 } from "@/lib/workbench-context";
+import {
+  Collapse,
+  MotionList,
+  SlidingGroup
+} from "@/components/workbench/motion";
 
 export type DeskRowView = {
   id: string;
@@ -286,10 +291,10 @@ export function PlanningDesk({
       </nav>
 
       <div className="mb-3 flex items-center gap-2 md:hidden">
-        <div
+        <SlidingGroup
           role="group"
           aria-label="Planning view"
-          className="flex min-w-0 flex-1 overflow-hidden rounded-lg border"
+          className="flex min-w-0 flex-1 overflow-hidden rounded-lg border bg-card"
         >
           {(
             [
@@ -313,7 +318,7 @@ export function PlanningDesk({
               <span className="ml-1 font-normal opacity-80">{n}</span>
             </button>
           ))}
-        </div>
+        </SlidingGroup>
         <Button
           type="button"
           variant="outline"
@@ -414,7 +419,7 @@ export function PlanningDesk({
                 Nothing planned for this day. Use Plan on a backlog task.
               </Empty>
             ) : (
-              <ul className="divide-y rounded-xl border bg-card">
+              <MotionList className="divide-y rounded-xl border bg-card">
                 {plannedRows.map((row) => (
                   <DeskRow
                     key={row.id}
@@ -425,7 +430,7 @@ export function PlanningDesk({
                     mode="planned"
                   />
                 ))}
-              </ul>
+              </MotionList>
             )}
           </section>
 
@@ -443,7 +448,7 @@ export function PlanningDesk({
             {deadlines.length + commitments.length === 0 ? (
               <Empty>No deadlines or commitments on this day.</Empty>
             ) : (
-              <ul className="divide-y rounded-xl border bg-card">
+              <MotionList className="divide-y rounded-xl border bg-card">
                 {deadlines.map((row) => (
                   <ReadOnlyRow
                     key={`task-${row.id}`}
@@ -480,7 +485,7 @@ export function PlanningDesk({
                     priority={c.priority}
                   />
                 ))}
-              </ul>
+              </MotionList>
             )}
           </section>
 
@@ -501,7 +506,7 @@ export function PlanningDesk({
                 Past their deadline and not shown in the backlog. Open one to
                 review its dates.
               </p>
-              <ul className="divide-y rounded-xl border bg-card">
+              <MotionList className="divide-y rounded-xl border bg-card">
                 {overdue.map((c) => (
                   <ReadOnlyRow
                     key={c.key}
@@ -514,7 +519,7 @@ export function PlanningDesk({
                     overdue
                   />
                 ))}
-              </ul>
+              </MotionList>
             </section>
           )}
         </div>
@@ -537,7 +542,7 @@ export function PlanningDesk({
               Nothing unplanned. Capture a task to add to the backlog.
             </Empty>
           ) : (
-            <ul className="divide-y rounded-xl border bg-card">
+            <MotionList className="divide-y rounded-xl border bg-card">
               {backlog.map((row) => (
                 <DeskRow
                   key={row.id}
@@ -548,7 +553,7 @@ export function PlanningDesk({
                   mode="backlog"
                 />
               ))}
-            </ul>
+            </MotionList>
           )}
           {backlogTotal > backlogShown && (
             <div className="mt-3 flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
@@ -678,6 +683,7 @@ function DeskRow({
   };
   return (
     <li
+      data-key={row.id}
       aria-busy={pending}
       className={cn(
         "flex flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2",
@@ -770,59 +776,59 @@ function DeskRow({
           </Button>
         )}
       </div>
-      {menu && mode === "planned" && (
-        <div
-          id={`plan-move-${row.id}`}
-          role="group"
-          aria-label={`Move ${row.title}`}
-          className="flex w-full flex-wrap items-center gap-2"
-          onKeyDown={(event) => {
-            if (event.key === "Escape") {
-              event.stopPropagation();
-              setMenu(false);
-              toggleRef.current?.focus();
-            }
+      <Collapse
+        open={menu && mode === "planned"}
+        id={`plan-move-${row.id}`}
+        role="group"
+        aria-label={`Move ${row.title}`}
+        className="flex w-full flex-wrap items-center gap-2"
+        onKeyDown={(event) => {
+          if (event.key === "Escape") {
+            event.stopPropagation();
+            setMenu(false);
+            toggleRef.current?.focus();
+          }
+        }}
+      >
+        <Button
+          ref={firstMoveRef}
+          type="button"
+          size="sm"
+          variant="outline"
+          className={btn}
+          disabled={pending}
+          aria-label={`Move ${row.title} to ${formatDayShort(shiftDayKey(day, -1))}`}
+          onClick={() => act(shiftDayKey(day, -1))}
+        >
+          Day before
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className={btn}
+          disabled={pending}
+          aria-label={`Move ${row.title} to ${formatDayShort(shiftDayKey(day, 1))}`}
+          onClick={() => act(shiftDayKey(day, 1))}
+        >
+          Day after
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className={btn}
+          disabled={pending}
+          aria-label={`Choose another day for ${row.title}`}
+          onClick={() => {
+            setMenu(false);
+            setPicking(true);
           }}
         >
-          <Button
-            ref={firstMoveRef}
-            type="button"
-            size="sm"
-            variant="outline"
-            className={btn}
-            disabled={pending}
-            aria-label={`Move ${row.title} to ${formatDayShort(shiftDayKey(day, -1))}`}
-            onClick={() => act(shiftDayKey(day, -1))}
-          >
-            Day before
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            className={btn}
-            disabled={pending}
-            aria-label={`Move ${row.title} to ${formatDayShort(shiftDayKey(day, 1))}`}
-            onClick={() => act(shiftDayKey(day, 1))}
-          >
-            Day after
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            className={btn}
-            disabled={pending}
-            aria-label={`Choose another day for ${row.title}`}
-            onClick={() => {
-              setMenu(false);
-              setPicking(true);
-            }}
-          >
-            Other day
-          </Button>
-        </div>
-      )}
+          Other day
+        </Button>
+      </Collapse>
+
       {picking && (
         <form
           className="flex w-full flex-wrap items-center gap-2"
@@ -889,6 +895,7 @@ function ReadOnlyRow({
 }) {
   return (
     <li
+      data-key={id}
       className={cn(
         "flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2",
         overdue && "border-l-2 border-l-destructive"
