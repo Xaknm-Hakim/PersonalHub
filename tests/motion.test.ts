@@ -38,9 +38,10 @@ describe("motion tokens", () => {
     );
   });
 
-  it("zeroes every token under reduce-motion when no preference is stored", () => {
+  it("keeps short opacity fades under reduce-motion when no preference is stored", () => {
+    // Reduced mode: every token is 90 ms or less, and travel is removed.
     expect(css).toMatch(
-      /@media \(prefers-reduced-motion: reduce\)\s*\{\s*html:not\(\[data-motion="standard"\]\)\s*\{[^}]*--motion-slow:\s*0ms/
+      /@media \(prefers-reduced-motion: reduce\)\s*\{\s*html:not\(\[data-motion="standard"\]\)\s*\{[^}]*--motion-slow:\s*90ms[^}]*--wb-travel:\s*0/
     );
   });
 });

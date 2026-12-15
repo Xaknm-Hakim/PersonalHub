@@ -9,6 +9,7 @@ import {
   priorityClass,
   statusLabel
 } from "@/lib/utils";
+import { MotionList } from "@/components/workbench/motion";
 
 export type WorkbenchTaskListItem = {
   id: string;
@@ -35,7 +36,10 @@ export function WorkbenchTaskList({
   hrefFor: (id: string) => string;
 }) {
   return (
-    <ul aria-label="Tasks" className="divide-y rounded-xl border bg-card">
+    <MotionList
+      aria-label="Tasks"
+      className="divide-y rounded-xl border bg-card"
+    >
       {tasks.map((t) => {
         const overdue = !isClosed("task", t.status) && isBeforeToday(t.dueDate);
         const selected = editingId === t.id;
@@ -47,6 +51,7 @@ export function WorkbenchTaskList({
         return (
           <li
             key={t.id}
+            data-key={t.id}
             className={`flex flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2 ${selected ? "bg-accent/60" : ""} ${overdue ? "border-l-2 border-l-destructive" : ""}`}
           >
             <div className="min-w-0 flex-1 basis-56">
@@ -87,6 +92,6 @@ export function WorkbenchTaskList({
           </li>
         );
       })}
-    </ul>
+    </MotionList>
   );
 }

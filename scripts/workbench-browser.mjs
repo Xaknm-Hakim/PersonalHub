@@ -124,6 +124,14 @@ async function signIn(origin, options = {}) {
 const motionValue = (page) =>
   page.evaluate(() => document.documentElement.getAttribute("data-motion"));
 // Browsers may serialise a zero duration as "0s" or "0ms", so compare numerically.
+const motionBaseMs = async (page) =>
+  parseFloat(
+    await page.evaluate(() =>
+      getComputedStyle(document.documentElement)
+        .getPropertyValue("--motion-base")
+        .trim()
+    )
+  );
 const motionBaseIsZero = async (page) =>
   parseFloat(
     await page.evaluate(() =>
@@ -301,7 +309,13 @@ if (baseURL) {
       });
       await page.evaluate(() => localStorage.removeItem("personalhub-motion"));
       await page.reload();
-      assert.equal(await motionBaseIsZero(page), true);
+      // Reduced motion: short opacity fades (90 ms or less) with no travel.
+      const base = await motionBaseMs(page);
+      assert.ok(base > 0 && base <= 90, `expected 1–90 ms, got ${base}`);
+      const travel = await page.evaluate(() =>
+        getComputedStyle(document.documentElement).getPropertyValue("--wb-travel").trim()
+      );
+      assert.equal(travel, "0");
       await context.close();
     }
   );
@@ -1261,6 +1275,16 @@ if (baseURL) {
         .locator("section[aria-labelledby='plan-backlog']")
         .getByText("Sample: renew passport (deadline only)")
         .waitFor({ timeout: 15000 });
+      // A removed row leaves an aria-hidden, inert ghost that fades for 150 ms.
+      // Wait for the ghost to finish before checking that the row has left the list.
+      await page.waitForFunction(
+        () =>
+          document.querySelectorAll(
+            "section[aria-labelledby='plan-planned'] .motion-ghost, section[aria-labelledby='plan-planned'] [aria-hidden='true'][inert]"
+          ).length === 0,
+        undefined,
+        { timeout: 2000 }
+      );
       assert.equal(
         await planned
           .getByText("Sample: renew passport (deadline only)")
@@ -2488,7 +2512,7 @@ if (baseURL) {
   });
 
   await check(
-    "capture: reduced-motion preference makes the overlay instant",
+    "capture: reduced-motion preference keeps only a short fade",
     async () => {
       const { context, page } = await signIn(baseURL, {
         ...desktop,
@@ -2499,7 +2523,7 @@ if (baseURL) {
       const duration = await captureDialog(page).evaluate((d) =>
         parseFloat(getComputedStyle(d).animationDuration)
       );
-      assert.equal(duration, 0);
+      assert.ok(duration > 0 && duration <= 0.09, `expected <= 90 ms, got ${duration}s`);
       await context.close();
     }
   );

@@ -27,6 +27,7 @@ import { dateOnly, todayDateOnly } from "@/lib/domain/dates";
 import { cn, statusLabel } from "@/lib/utils";
 import { inspectHref, newTaskHref, patchHref } from "@/lib/workbench-context";
 import { inspectorSelection } from "@/lib/workbench-inspector";
+import { SlidingGroup } from "@/components/workbench/motion";
 
 type Params = Record<string, string | string[] | undefined>;
 const one = (value: string | string[] | undefined) =>
@@ -230,7 +231,11 @@ export async function WorkbenchCalendar({ params }: { params: Params }) {
               Next
             </Link>
           </Button>
-          <nav aria-label="Calendar view" className="flex gap-2">
+          <SlidingGroup
+            as="nav"
+            aria-label="Calendar view"
+            className="flex gap-2"
+          >
             {(["week", "month"] as const).map((option) => (
               <Button
                 key={option}
@@ -247,7 +252,7 @@ export async function WorkbenchCalendar({ params }: { params: Params }) {
                 </Link>
               </Button>
             ))}
-          </nav>
+          </SlidingGroup>
         </div>
       </div>
 

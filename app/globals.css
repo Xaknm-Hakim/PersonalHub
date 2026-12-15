@@ -179,15 +179,19 @@ html[data-motion="off"] {
  */
 @media (prefers-reduced-motion: reduce) {
   html:not([data-motion="standard"]) {
-    --motion-fast: 0ms;
-    --motion-base: 0ms;
-    --motion-slow: 0ms;
-    --motion-enter: 0ms;
+    --motion-fast: 90ms;
+    --motion-base: 90ms;
+    --motion-slow: 90ms;
+    --motion-enter: 90ms;
+    --wb-travel: 0;
   }
 }
 
-/* v5.0 inspector motion. Durations come from the motion tokens, so Off and
-   reduced motion make these instant. */
+/* v5.0 motion. Durations come from the motion tokens, so Off makes these instant.
+   Reduced mode keeps the opacity change and removes the travel (--wb-travel: 0). */
+html {
+  --wb-travel: 1;
+}
 @keyframes wb-fade {
   from {
     opacity: 0;
@@ -196,18 +200,56 @@ html[data-motion="off"] {
 @keyframes wb-panel {
   from {
     opacity: 0;
-    transform: translateX(12px);
+    transform: translateX(calc(12px * var(--wb-travel, 1)));
   }
 }
 @keyframes wb-pop {
   from {
-    transform: scale(0.97) translateY(4px);
+    transform: scale(calc(1 - 0.03 * var(--wb-travel, 1)))
+      translateY(calc(4px * var(--wb-travel, 1)));
     opacity: 0;
   }
 }
 @keyframes wb-sheet {
   from {
-    transform: translateY(24px);
+    transform: translateY(calc(24px * var(--wb-travel, 1)));
     opacity: 0;
   }
+}
+@keyframes wb-rise {
+  from {
+    opacity: 0;
+    transform: translateY(calc(12px * var(--wb-travel, 1)));
+  }
+}
+@keyframes wb-settle {
+  to {
+    opacity: 0;
+    transform: translateY(calc(8px * var(--wb-travel, 1)));
+  }
+}
+/* Toast enter and exit. */
+.wb-toast-enter {
+  animation: wb-rise var(--motion-enter) ease-out;
+}
+.wb-toast-exit {
+  animation: wb-settle var(--motion-base) ease-in forwards;
+}
+
+/* Sliding selection: the sliding pill draws the selected background, so the
+   segments themselves become transparent. Selected segments keep their text colour. */
+[data-ind] > [aria-pressed="true"],
+[data-ind] > [aria-current]:not([aria-current="false"]) {
+  background-color: transparent !important;
+  position: relative;
+  z-index: 1;
+}
+[data-ind] > [aria-pressed="false"],
+[data-ind] > [aria-current="false"] {
+  background-color: transparent !important;
+  position: relative;
+  z-index: 1;
+}
+[data-ind] > [aria-pressed="false"]:hover {
+  background-color: var(--muted) !important;
 }
