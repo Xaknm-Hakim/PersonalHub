@@ -26,8 +26,38 @@ export const allowedRedirectUris: readonly string[] = [
  * the groups it was approved with, so connectors approved before a group
  * existed never gain it without a new consent.
  */
-export const toolGroups = ["ping", "today", "upcoming"] as const;
+export const toolGroups = [
+  "ping",
+  "today",
+  "upcoming",
+  "browse",
+  "write"
+] as const;
 export type ToolGroup = (typeof toolGroups)[number];
+
+/** Groups of a read-only approval. Never includes "browse" or "write". */
+export const readGroups: readonly ToolGroup[] = ["ping", "today", "upcoming"];
+/**
+ * Groups of a write approval (Phase 3): everything a read approval has, plus
+ * "browse" (search and get, with ids and full text, which writes need) and
+ * "write" (create, update, complete and delete on every entity).
+ */
+export const writeGroups: readonly ToolGroup[] = [
+  ...readGroups,
+  "browse",
+  "write"
+];
+
+export const remoteMcpWriteFlagName = "PERSONALHUB_REMOTE_MCP_WRITE";
+
+/**
+ * Second server-side gate for write access. Without it the consent page offers
+ * read-only access only and write tools are never listed or run, even for a
+ * grant that carries the "write" group.
+ */
+export function remoteMcpWriteEnabled(env: Environment = process.env): boolean {
+  return remoteMcpEnabled(env) && env[remoteMcpWriteFlagName] === "true";
+}
 
 const minute = 60 * 1000;
 const day = 24 * 60 * minute;

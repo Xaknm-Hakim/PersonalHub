@@ -1,4 +1,4 @@
-import { toolGroups } from "@/lib/remote-mcp/config";
+import { readGroups } from "@/lib/remote-mcp/config";
 
 const entities: Record<string, string> = {
   "&": "&amp;",
@@ -51,29 +51,37 @@ export type ConsentFields = {
   resource: string;
 };
 
-export function consentPage(clientName: string, fields: ConsentFields) {
+export function consentPage(
+  clientName: string,
+  fields: ConsentFields,
+  writeOffered = false
+) {
   const hidden = Object.entries(fields)
     .map(
       ([name, value]) =>
         `<input type="hidden" name="${name}" value="${escapeHtml(value)}">`
     )
     .join("");
-  const items = toolGroups
+  const items = readGroups
     .map((group) => `<li>${escapeHtml(groupDescriptions[group])}</li>`)
     .join("");
   return page(
     "Connect to PersonalHub",
     `<h1>Connect “${escapeHtml(clientName)}” to PersonalHub?</h1>
-<p>This connector will get <strong>read-only</strong> access to:</p>
+<p>${writeOffered ? "Read-only access gives this connector" : "This connector will get <strong>read-only</strong> access to"}:</p>
 <ul>${items}</ul>
-<p class="muted">It will not see notes, descriptions, tags, links or anything else. Titles are shared, so the assistant reads them. It cannot create, change or delete anything. You can revoke it at any time in Settings. Access ends automatically after 90 days.</p>
+<p class="muted">It will not see notes, descriptions, tags, links or anything else. Titles are shared, so the assistant reads them. Read-only access cannot create, change or delete anything. You can revoke it at any time in Settings. Access ends automatically after 90 days.</p>
 <form method="post" action="/oauth/authorize">${hidden}
 <div class="row">
-<button class="primary" type="submit" name="decision" value="approve">Allow read-only access</button>
+<button class="${writeOffered ? "secondary" : "primary"}" type="submit" name="decision" value="approve">Allow read-only access</button>
+${writeOffered ? '<button class="primary" type="submit" name="decision" value="approve_write">Allow read and write access</button>' : ""}
 <button class="secondary" type="submit" name="decision" value="deny">Cancel</button>
-</div></form>`
+</div></form>${writeOffered ? writeNotice : ""}`
   );
 }
+
+const writeNotice = `<hr>
+<p><strong>Read and write access</strong> also lets this connector search every task, assignment, project, note and tag with full text, and <strong>create, change, complete and delete</strong> any of them. Deletions are real. Changes to tasks and assignments reach your Google Calendar within about a minute, and deleting one removes its calendar event. Every change is logged in Settings, where you can undo it. You can pause writes, pause all access, or revoke the connector there at any time, with no restart.</p>`;
 
 export function signInPage() {
   return page(

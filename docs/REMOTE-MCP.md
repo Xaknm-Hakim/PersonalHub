@@ -1,6 +1,6 @@
-# Remote MCP access (read-only)
+# Remote MCP access
 
-This lets a cloud agent such as Claude Duet connect to PersonalHub as a custom MCP connector. It is **read-only**: there are no write tools, and none is planned until read-only has proven safe.
+This lets a cloud agent such as Claude Duet connect to PersonalHub as a custom MCP connector. A connector is **read-only** unless the owner approves **write access** on the consent page (Phase 3, below).
 
 **Tools**
 
@@ -15,6 +15,32 @@ This lets a cloud agent such as Claude Duet connect to PersonalHub as a custom M
 **Grants keep the groups they were approved with.** A connector approved in Phase 1 has only `ping`; to read real data the owner removes it and reconnects, which shows a new consent page listing exactly what is shared. The consent page grants `ping`, `today` and `upcoming` together.
 
 The plan and threat model are in the "Plan: Claude Duet access to PersonalHub" artifact; this page documents what was built.
+
+## Write access (Phase 3)
+
+Needs a second server flag, `PERSONALHUB_REMOTE_MCP_WRITE=true` (Ansible `personalhub_remote_mcp_write_enabled`, default `false`), on top of `PERSONALHUB_REMOTE_MCP`. With it on, the consent page offers two buttons: read-only (as before) or read and write. Only a write approval carries the `browse` and `write` groups. Existing grants never gain them.
+
+| Tool            | Group    | Does                                                                                               |
+| --------------- | -------- | -------------------------------------------------------------------------------------------------- |
+| `search`        | `browse` | Finds tasks, assignments, projects, notes or tags, with ids and full fields (long text shortened). |
+| `get`           | `browse` | One item with every field.                                                                         |
+| `create_item`   | `write`  | Creates any of the five kinds.                                                                     |
+| `update_item`   | `write`  | Changes only the fields given.                                                                     |
+| `complete_item` | `write`  | Task done, assignment completed, project completed.                                                |
+| `delete_item`   | `write`  | Permanently deletes an item.                                                                       |
+
+Writes call the same service functions as the web app and REST API, so validation, tag and link checks and the Google Calendar sync triggers apply unchanged. **Task and assignment changes reach Google Calendar within about a minute, and deleting one removes its event.** The consent page says so.
+
+**Kill switch** (Settings, no redeploy or restart; read from the database on every `/mcp` request):
+
+- **Pause all remote access:** every request gets 403 until resumed.
+- **Pause writes only:** write tools vanish from `tools/list` and any call is refused; reads keep working.
+- **Revoke every connector:** all grants and tokens are removed; connectors must be approved again.
+- Per-connector Revoke still exists. Turning the server flag off removes write tools for every grant too, but needs an Ansible run.
+
+**Journal and undo.** Every change is stored in `AgentWrite` (connector, tool, item, before and after snapshots) and listed under "Agent activity" in Settings with an Undo button. Undo of a create deletes the item, of an update restores the old fields and timestamps, and of a delete recreates the item with the same id. Undo is refused if the item was edited after the agent's change. Limits: a recreated item gets back its tags and links only where those still exist, and links other items had to a deleted project, task or assignment are not restored. Journal rows are kept 180 days.
+
+**Not restricted** (owner decision, Dec 2026: "I trust Duet"): no per-field limits, no delete limits and no write rate limit beyond the existing 120 requests a minute per connector.
 
 ## Off by default
 
@@ -52,7 +78,7 @@ Everything below is inert unless `PERSONALHUB_REMOTE_MCP` is exactly `true` **an
 
 ## Settings
 
-When the flag is on, **Settings** lists each grant (connector, tools, created, last used, end date) with a Revoke button.
+When the flag is on, **Settings** lists each grant (connector, tools, created, last used, end date) with a Revoke button, the kill switch, and Agent activity with Undo.
 
 ## Recommended Cloudflare rules (dashboard, owner-managed)
 
@@ -64,7 +90,7 @@ These live outside the repository and are not applied by this change.
 ## Known limitations and tech debt
 
 - The MCP handler is hand-written (about 200 lines) to avoid adding the MCP SDK to the web image. If more tools are added, decide between a shared module with the stdio adapter and moving to the SDK.
-- **Prompt injection.** Titles are text the owner (or anything that writes to PersonalHub, such as capture or calendar sync) controls, and an assistant reads them. Read-only on this side does not stop an assistant from acting on instructions hidden in a title through its other connectors.
+- **Prompt injection.** Titles are text the owner (or anything that writes to PersonalHub, such as capture or calendar sync) controls, and an assistant reads them. With write access, text hidden in a title, note or description could steer an assistant into changing or deleting items; tool results carry an untrusted-data notice, and the journal plus Undo are the safety net, not a prevention.
 - Rate limits are per process and reset on restart. `/api/v1` still has no rate limiting.
 - Sign-in during consent does not return to the authorize URL automatically.
 - Whether Claude Duet can use custom connectors at all is not confirmed by Anthropic's own Duet page. The connector works in claude.ai chat (`ping` returned `pong`); whether Duet calls it is still to be confirmed.

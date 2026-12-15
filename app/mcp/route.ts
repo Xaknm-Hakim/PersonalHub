@@ -1,7 +1,12 @@
 import { NextResponse } from "next/server";
 import { loginThrottleKeyFor } from "@/lib/security/client-ip";
 import { logEvent } from "@/lib/logging";
-import { remoteMcpContext, remoteMcpLimits } from "@/lib/remote-mcp/config";
+import {
+  remoteMcpContext,
+  remoteMcpLimits,
+  remoteMcpWriteEnabled
+} from "@/lib/remote-mcp/config";
+import { readControl } from "@/lib/remote-mcp/control";
 import { verifyAccessToken } from "@/lib/remote-mcp/oauth";
 import {
   handleMessage,
@@ -64,6 +69,18 @@ export async function POST(request: Request) {
     });
   }
 
+  // Kill switch: read from the database on every request, so a change in
+  // Settings applies to the very next call with no redeploy.
+  const control = await readControl();
+  if (control.accessPaused) {
+    logEvent("warn", "remote_mcp_paused", { grantId: access.grantId });
+    return rpcError(403, -32000, "The owner has paused remote access.");
+  }
+  const writesAllowed =
+    remoteMcpWriteEnabled() &&
+    !control.writesPaused &&
+    access.groups.includes("write");
+
   const grantLimit = rateLimit(
     `mcp-grant:${access.grantId}`,
     remoteMcpLimits.mcpPerMinutePerGrant,
@@ -98,7 +115,10 @@ export async function POST(request: Request) {
   const responses = (
     await Promise.all(
       messages.map((message) =>
-        handleMessage(message as RpcMessage, access.groups, record)
+        handleMessage(message as RpcMessage, access.groups, record, undefined, {
+          writesAllowed,
+          actor: { grantId: access.grantId, clientName: access.clientName }
+        })
       )
     )
   ).filter((response) => response !== null);

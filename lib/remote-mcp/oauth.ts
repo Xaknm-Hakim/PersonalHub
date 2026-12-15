@@ -57,6 +57,9 @@ export async function pruneRemoteMcpData(now = new Date()) {
   await prisma.oAuthClient.deleteMany({
     where: { createdAt: { lt: unusedBefore }, grants: { none: {} } }
   });
+  await prisma.agentWrite.deleteMany({
+    where: { createdAt: { lt: new Date(now.getTime() - 180 * 24 * 3600_000) } }
+  });
 }
 
 export async function registerClient(metadata: unknown) {
@@ -330,6 +333,7 @@ export async function revokeByToken(token: string, clientId: string) {
 
 export type AccessContext = {
   grantId: string;
+  clientName: string;
   ownerId: string;
   groups: string[];
 };
@@ -340,7 +344,7 @@ export async function verifyAccessToken(
   if (!/^phm1\.[A-Za-z0-9_-]{43}$/.test(token)) return null;
   const record = await prisma.oAuthToken.findUnique({
     where: { tokenHash: hashOpaqueToken(token) },
-    include: { grant: true }
+    include: { grant: { include: { client: { select: { name: true } } } } }
   });
   const now = new Date();
   if (
@@ -361,6 +365,7 @@ export async function verifyAccessToken(
     });
   return {
     grantId: record.grantId,
+    clientName: record.grant.client.name,
     ownerId: record.grant.ownerId,
     groups: record.grant.groups.filter((group) =>
       (toolGroups as readonly string[]).includes(group)
@@ -382,4 +387,14 @@ export async function listRemoteMcpGrants() {
       client: { select: { name: true } }
     }
   });
+}
+
+export async function revokeAllRemoteMcpGrants() {
+  const now = new Date();
+  const { count } = await prisma.oAuthGrant.updateMany({
+    where: { revokedAt: null },
+    data: { revokedAt: now }
+  });
+  await prisma.oAuthToken.deleteMany({});
+  return count;
 }

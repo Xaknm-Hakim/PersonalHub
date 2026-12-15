@@ -11,11 +11,13 @@ All notable changes to PersonalHub are recorded here. Versions follow the produc
 
 ### Added
 
+- Remote MCP, Phase 3: optional write access for connectors, behind a second flag `PERSONALHUB_REMOTE_MCP_WRITE` (default off; Ansible `personalhub_remote_mcp_write_enabled`). The consent page offers read-only or read and write. Write connectors get `search`, `get`, `create_item`, `update_item`, `complete_item` and `delete_item` for tasks, assignments, projects, notes and tags, all through the existing services. Settings gains an instant kill switch (pause all access, pause writes, revoke every connector) and an Agent activity list with Undo. See `docs/REMOTE-MCP.md`.
 - Remote MCP, Phase 2: real read-only tools `get_today` and `get_upcoming` (title, date, status, priority and overdue only; no ids, notes, descriptions or tags), with an allow-list, 100-item caps, an untrusted-data notice and item counts in the audit log. Existing connectors keep only `ping` until reconnected; the consent page lists exactly what is shared.
 - Remote MCP access, Phase 1, behind `PERSONALHUB_REMOTE_MCP` (default off; Ansible variable `personalhub_remote_mcp_enabled`). An OAuth 2.1 server (dynamic client registration limited to Claude's callback URL, PKCE S256, rotating refresh tokens) and a stateless `/mcp` endpoint with one synthetic `ping` tool and no PersonalHub data. Settings lists and revokes grants. See `docs/REMOTE-MCP.md`.
 
 ### Database
 
+- Migration `20261215180000_remote_mcp_writes` adds `RemoteMcpControl` (kill switch) and `AgentWrite` (journal). Additive only.
 - Migration `20261215120000_remote_mcp_oauth` adds four tables (`OAuthClient`, `OAuthGrant`, `OAuthAuthCode`, `OAuthToken`). Additive only; nothing existing changes.
 
 ## [5.0.1] - 2026-12-15

@@ -1,13 +1,17 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { redirect } from "next/navigation";
 import {
   apiScopes,
   createApiToken,
   revokeApiToken,
   type ApiScope
 } from "@/lib/auth/api-tokens";
-import { revokeGrant } from "@/lib/remote-mcp/oauth";
+import { revokeAllRemoteMcpGrants, revokeGrant } from "@/lib/remote-mcp/oauth";
+import { setControl } from "@/lib/remote-mcp/control";
+import { undoAgentWrite, UndoRefused } from "@/lib/remote-mcp/write";
+import { logEvent } from "@/lib/logging";
 import { remoteMcpEnabled } from "@/lib/remote-mcp/config";
 import { requireOwnerAction } from "@/lib/auth/web-session";
 import { setGoogleAutomaticSync } from "@/services/integrations/google/auto-sync";
@@ -72,4 +76,36 @@ export async function revokeRemoteMcpGrantAction(form: FormData) {
   if (!remoteMcpEnabled()) return;
   await revokeGrant(String(form.get("id") ?? ""));
   revalidatePath("/settings");
+}
+
+/** Owner kill switch: pause or resume remote access, or only its writes. */
+export async function setRemoteMcpControlAction(form: FormData) {
+  await requireOwnerAction();
+  if (!remoteMcpEnabled()) return;
+  const which = String(form.get("which") ?? "");
+  const paused = form.get("paused") === "true";
+  if (which === "access") await setControl({ accessPaused: paused });
+  else if (which === "writes") await setControl({ writesPaused: paused });
+  revalidatePath("/settings");
+}
+
+export async function revokeAllRemoteMcpGrantsAction() {
+  await requireOwnerAction();
+  if (!remoteMcpEnabled()) return;
+  const count = await revokeAllRemoteMcpGrants();
+  logEvent("warn", "remote_mcp_all_grants_revoked", { count });
+  revalidatePath("/settings");
+}
+
+export async function undoAgentWriteAction(form: FormData) {
+  await requireOwnerAction();
+  if (!remoteMcpEnabled()) return;
+  try {
+    await undoAgentWrite(String(form.get("id") ?? ""));
+  } catch (error) {
+    if (!(error instanceof UndoRefused)) throw error;
+    redirect(`/settings?undo=${encodeURIComponent(error.message)}`);
+  }
+  revalidatePath("/settings");
+  revalidatePath("/tasks");
 }

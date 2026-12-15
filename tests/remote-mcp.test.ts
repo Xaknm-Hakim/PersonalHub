@@ -80,25 +80,41 @@ const fakeData: RemoteData = {
 };
 
 describe("remote MCP tools", () => {
-  it("are all read-only, closed-world and idempotent", () => {
+  it("marks read tools read-only and write tools as changing data", () => {
     expect(remoteTools.length).toBeGreaterThan(0);
-    for (const tool of remoteTools)
-      expect(tool.annotations).toEqual({
-        readOnlyHint: true,
-        destructiveHint: false,
-        idempotentHint: true,
-        openWorldHint: false
-      });
+    for (const tool of remoteTools) {
+      expect(tool.annotations.openWorldHint).toBe(false);
+      if (tool.group === "write") {
+        expect(tool.annotations.readOnlyHint).toBe(false);
+      } else {
+        expect(tool.annotations).toEqual({
+          readOnlyHint: true,
+          destructiveHint: false,
+          idempotentHint: true,
+          openWorldHint: false
+        });
+      }
+    }
+    expect(
+      remoteTools.find((tool) => tool.name === "delete_item")!.annotations
+        .destructiveHint
+    ).toBe(true);
   });
 
-  it("phase 2 exposes ping, get_today and get_upcoming and nothing else", () => {
+  it("exposes the read tools, then browse, then write tools", () => {
     expect(remoteTools.map((tool) => tool.name)).toEqual([
       "ping",
       "get_today",
-      "get_upcoming"
+      "get_upcoming",
+      "search",
+      "get",
+      "create_item",
+      "update_item",
+      "complete_item",
+      "delete_item"
     ]);
     for (const tool of remoteTools)
-      expect(tool.inputSchema.properties).toEqual({});
+      expect(tool.inputSchema.type).toBe("object");
   });
 
   it("maps every tool to a group a grant can carry", () => {
@@ -107,7 +123,14 @@ describe("remote MCP tools", () => {
 
   it("ping returns no PersonalHub data", async () => {
     const ping = remoteTools.find((tool) => tool.name === "ping")!;
-    expect((await ping.run(fakeData)).text).toMatch(/no PersonalHub data/);
+    expect(
+      (
+        await ping.run(
+          { data: fakeData, actor: { grantId: "g", clientName: "c" } },
+          {}
+        )
+      ).text
+    ).toMatch(/no PersonalHub data/);
   });
 });
 

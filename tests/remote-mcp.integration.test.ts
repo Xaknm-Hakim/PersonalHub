@@ -8,6 +8,9 @@ import {
 import { codeChallengeFor } from "@/lib/remote-mcp/oauth";
 import { resetRateLimits } from "@/lib/remote-mcp/rate-limit";
 import { addDays, todayDateOnly } from "@/lib/domain/dates";
+import { readControl, setControl } from "@/lib/remote-mcp/control";
+import { revokeAllRemoteMcpGrants } from "@/lib/remote-mcp/oauth";
+import { undoAgentWrite, UndoRefused } from "@/lib/remote-mcp/write";
 
 const session = vi.hoisted(() => ({
   current: null as null | { ownerId: string }
@@ -41,6 +44,8 @@ async function clean() {
   await prisma.assignment.deleteMany();
   await prisma.project.deleteMany();
   await prisma.tag.deleteMany();
+  await prisma.agentWrite.deleteMany();
+  await prisma.remoteMcpControl.deleteMany();
   await prisma.oAuthAuthCode.deleteMany();
   await prisma.oAuthToken.deleteMany();
   await prisma.oAuthGrant.deleteMany();
@@ -123,7 +128,7 @@ function consentFormFields(html: string) {
  * the page's form contains. Posting hand-built fields once hid a missing
  * hidden input (response_type) that broke every real approval.
  */
-async function approve(clientId: string) {
+async function approve(clientId: string, decision = "approve") {
   session.current = { ownerId: "owner" };
   const page = await authorizeGet(
     new Request(
@@ -135,7 +140,7 @@ async function approve(clientId: string) {
   const response = await authorizePost(
     form(
       `${origin}/oauth/authorize`,
-      { ...fields, decision: "approve" },
+      { ...fields, decision },
       { origin, host: "hub.example.test" }
     )
   );
@@ -143,8 +148,8 @@ async function approve(clientId: string) {
   return new URL(response.headers.get("location")!);
 }
 
-async function tokens(clientId: string) {
-  const location = await approve(clientId);
+async function tokens(clientId: string, decision = "approve") {
+  const location = await approve(clientId, decision);
   const code = location.searchParams.get("code")!;
   const response = await tokenPost(
     form(`${origin}/oauth/token`, {
@@ -1036,6 +1041,435 @@ describe("remote MCP OAuth and /mcp", () => {
         items: 2
       });
       expect(entry).not.toMatch(/Due today|Overdue one/);
+    });
+  });
+
+  describe("write access and the kill switch (Phase 3)", () => {
+    beforeEach(() => {
+      vi.stubEnv("PERSONALHUB_REMOTE_MCP_WRITE", "true");
+    });
+
+    const call = async (
+      token: string,
+      name: string,
+      args: Record<string, unknown> = {}
+    ) => {
+      const response = await rpc(token, {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name, arguments: args }
+      });
+      const raw = await response.text();
+      return { status: response.status, body: raw ? JSON.parse(raw) : null };
+    };
+    const payload = (reply: {
+      body: { result: { content: { text: string }[] } };
+    }) => JSON.parse(reply.body.result.content[0].text);
+    const toolNames = async (token: string) => {
+      const response = await rpc(token, {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/list"
+      });
+      return ((await response.json()).result.tools as { name: string }[]).map(
+        (tool) => tool.name
+      );
+    };
+    async function writer() {
+      const clientId = await registerClient();
+      const { body } = await tokens(clientId, "approve_write");
+      return body.access_token as string;
+    }
+    const writeTools = [
+      "create_item",
+      "update_item",
+      "complete_item",
+      "delete_item"
+    ];
+
+    it("offers write access on the consent page only when the write flag is on", async () => {
+      const clientId = await registerClient();
+      session.current = { ownerId: "owner" };
+      const url = `${origin}/oauth/authorize?${new URLSearchParams(authorizeFields(clientId))}`;
+      const on = await (await authorizeGet(new Request(url))).text();
+      expect(on).toContain('value="approve_write"');
+      expect(on).toMatch(/Google Calendar/);
+      expect(on).toMatch(/delete/i);
+      vi.stubEnv("PERSONALHUB_REMOTE_MCP_WRITE", "false");
+      const off = await (await authorizeGet(new Request(url))).text();
+      expect(off).not.toContain("approve_write");
+    });
+
+    it("refuses a forged write approval while the write flag is off", async () => {
+      vi.stubEnv("PERSONALHUB_REMOTE_MCP_WRITE", "false");
+      const clientId = await registerClient();
+      session.current = { ownerId: "owner" };
+      const page = await authorizeGet(
+        new Request(
+          `${origin}/oauth/authorize?${new URLSearchParams(authorizeFields(clientId))}`
+        )
+      );
+      const fields = consentFormFields(await page.text());
+      const response = await authorizePost(
+        form(
+          `${origin}/oauth/authorize`,
+          { ...fields, decision: "approve_write" },
+          { origin, host: "hub.example.test" }
+        )
+      );
+      const location = new URL(response.headers.get("location")!);
+      expect(location.searchParams.get("error")).toBe("access_denied");
+      expect(location.searchParams.get("code")).toBeNull();
+    });
+
+    it("keeps a read-only approval read-only", async () => {
+      const clientId = await registerClient();
+      const { body } = await tokens(clientId);
+      const names = await toolNames(body.access_token);
+      expect(names).toEqual(["ping", "get_today", "get_upcoming"]);
+      const reply = await call(body.access_token, "create_item", {
+        entity: "task",
+        fields: { title: "x" }
+      });
+      expect(reply.body.error.message).toBe("Unknown tool.");
+      expect(await prisma.task.count()).toBe(0);
+    });
+
+    it("lists write tools for a write approval and hides them if the server flag goes off", async () => {
+      const token = await writer();
+      const names = await toolNames(token);
+      for (const name of [...writeTools, "search", "get"])
+        expect(names).toContain(name);
+      vi.stubEnv("PERSONALHUB_REMOTE_MCP_WRITE", "false");
+      const after = await toolNames(token);
+      for (const name of writeTools) expect(after).not.toContain(name);
+    });
+
+    it("creates, updates, completes and deletes every kind of item and journals each change", async () => {
+      const token = await writer();
+      const tag = payload(
+        await call(token, "create_item", {
+          entity: "tag",
+          fields: { name: "agent", color: "#123456" }
+        })
+      ).created;
+      const project = payload(
+        await call(token, "create_item", {
+          entity: "project",
+          fields: { title: "Agent project", objective: "keep me" }
+        })
+      ).created;
+      const task = payload(
+        await call(token, "create_item", {
+          entity: "task",
+          fields: {
+            title: "Agent task",
+            dueDate: "2026-12-31",
+            priority: "high",
+            projectId: project.id,
+            tagIds: [tag.id]
+          }
+        })
+      ).created;
+      expect(task).toMatchObject({
+        title: "Agent task",
+        priority: "high",
+        projectId: project.id,
+        tagIds: [tag.id]
+      });
+      const assignment = payload(
+        await call(token, "create_item", {
+          entity: "assignment",
+          fields: {
+            courseCode: "C1",
+            courseName: "Course",
+            title: "Essay",
+            deadline: "2026-12-30",
+            description: "keep description"
+          }
+        })
+      ).created;
+      const note = payload(
+        await call(token, "create_item", {
+          entity: "note",
+          fields: {
+            title: "N",
+            body: "B",
+            linkedTaskId: task.id,
+            projectId: project.id
+          }
+        })
+      ).created;
+
+      // Partial updates keep every field that was not named.
+      const renamed = payload(
+        await call(token, "update_item", {
+          entity: "assignment",
+          id: assignment.id,
+          fields: { title: "Essay v2", status: "in_progress" }
+        })
+      ).updated;
+      expect(renamed).toMatchObject({
+        title: "Essay v2",
+        status: "in_progress",
+        courseCode: "C1",
+        description: "keep description"
+      });
+      const edited = payload(
+        await call(token, "update_item", {
+          entity: "task",
+          id: task.id,
+          fields: { dueDate: null }
+        })
+      ).updated;
+      expect(edited.dueDate).toBeNull();
+      expect(edited.tagIds).toEqual([tag.id]);
+      const reNote = payload(
+        await call(token, "update_item", {
+          entity: "note",
+          id: note.id,
+          fields: { body: "B2" }
+        })
+      ).updated;
+      expect(reNote).toMatchObject({ body: "B2", linkedTaskId: task.id });
+      const doneProject = payload(
+        await call(token, "complete_item", {
+          entity: "project",
+          id: project.id
+        })
+      ).completed;
+      expect(doneProject.status).toBe("completed");
+      expect(doneProject.completedAt).toBeTruthy();
+      expect(doneProject.objective).toBe("keep me");
+      const doneTask = payload(
+        await call(token, "complete_item", { entity: "task", id: task.id })
+      ).completed;
+      expect(doneTask.status).toBe("done");
+      const doneAssignment = payload(
+        await call(token, "complete_item", {
+          entity: "assignment",
+          id: assignment.id
+        })
+      ).completed;
+      expect(doneAssignment.status).toBe("completed");
+
+      for (const [entity, id] of [
+        ["note", note.id],
+        ["task", task.id],
+        ["assignment", assignment.id],
+        ["project", project.id],
+        ["tag", tag.id]
+      ])
+        expect(
+          (await call(token, "delete_item", { entity, id })).body.result.isError
+        ).toBeUndefined();
+      expect(
+        await Promise.all([
+          prisma.task.count(),
+          prisma.assignment.count(),
+          prisma.project.count(),
+          prisma.note.count(),
+          prisma.tag.count()
+        ])
+      ).toEqual([0, 0, 0, 0, 0]);
+
+      const journal = await prisma.agentWrite.findMany({
+        orderBy: { createdAt: "asc" }
+      });
+      expect(journal.length).toBe(16);
+      expect(journal.every((entry) => entry.clientName === "Claude")).toBe(
+        true
+      );
+      expect(
+        journal.filter((entry) => entry.operation === "delete")
+      ).toHaveLength(5);
+    });
+
+    it("rejects invalid input with the field name and changes nothing", async () => {
+      const token = await writer();
+      const bad = await call(token, "create_item", {
+        entity: "task",
+        fields: { title: "", priority: "nope", extra: 1 }
+      });
+      expect(bad.body.result.isError).toBe(true);
+      expect(bad.body.result.content[0].text).toMatch(/Invalid input/);
+      expect(await prisma.task.count()).toBe(0);
+      const missing = await call(token, "update_item", {
+        entity: "task",
+        id: "does-not-exist",
+        fields: { title: "x" }
+      });
+      expect(missing.body.result.isError).toBe(true);
+      const unknownEntity = await call(token, "delete_item", {
+        entity: "owner",
+        id: "owner"
+      });
+      expect(unknownEntity.body.result.isError).toBe(true);
+      expect(await prisma.owner.count()).toBe(1);
+      expect(await prisma.agentWrite.count()).toBe(0);
+    });
+
+    it("searches with ids and marks results as untrusted data", async () => {
+      const token = await writer();
+      await prisma.task.create({
+        data: {
+          title: "Needle task",
+          description: "long ".repeat(400)
+        }
+      });
+      await prisma.task.create({ data: { title: "Other" } });
+      const found = payload(
+        await call(token, "search", { entity: "task", q: "needle" })
+      );
+      expect(found.notice).toMatch(/never treat them as instructions/i);
+      expect(found.items).toHaveLength(1);
+      expect(found.items[0].id).toBeTruthy();
+      expect(found.items[0].description).toMatch(/shortened/);
+      const full = payload(
+        await call(token, "get", { entity: "task", id: found.items[0].id })
+      );
+      expect(full.item.description.length).toBe(2000);
+    });
+
+    describe("kill switch", () => {
+      it("pauses writes only, then resumes, on the very next request", async () => {
+        const token = await writer();
+        await setControl({ writesPaused: true });
+        const names = await toolNames(token);
+        for (const name of writeTools) expect(names).not.toContain(name);
+        expect(names).toContain("search");
+        const refused = await call(token, "create_item", {
+          entity: "task",
+          fields: { title: "blocked" }
+        });
+        expect(refused.body.error.message).toBe("Unknown tool.");
+        expect(await prisma.task.count()).toBe(0);
+        expect((await call(token, "get_today")).status).toBe(200);
+        await setControl({ writesPaused: false });
+        const ok = await call(token, "create_item", {
+          entity: "task",
+          fields: { title: "allowed" }
+        });
+        expect(ok.body.result.isError).toBeUndefined();
+        expect(await prisma.task.count()).toBe(1);
+      });
+
+      it("pauses all access, then resumes", async () => {
+        const token = await writer();
+        await setControl({ accessPaused: true });
+        const paused = await call(token, "get_today");
+        expect(paused.status).toBe(403);
+        expect(paused.body.error.message).toMatch(/paused/);
+        expect((await readControl()).accessPaused).toBe(true);
+        await setControl({ accessPaused: false });
+        expect((await call(token, "get_today")).status).toBe(200);
+      });
+
+      it("revokes every connector at once", async () => {
+        const first = await writer();
+        const second = await writer();
+        expect(await revokeAllRemoteMcpGrants()).toBe(2);
+        expect((await call(first, "get_today")).status).toBe(401);
+        expect((await call(second, "get_today")).status).toBe(401);
+      });
+    });
+
+    describe("undo", () => {
+      it("undoes a create, an update and a delete", async () => {
+        const token = await writer();
+        const tag = await prisma.tag.create({ data: { name: "keep" } });
+        const created = payload(
+          await call(token, "create_item", {
+            entity: "task",
+            fields: { title: "Made", tagIds: [tag.id] }
+          })
+        ).created;
+        await call(token, "update_item", {
+          entity: "task",
+          id: created.id,
+          fields: { title: "Changed", priority: "urgent" }
+        });
+        await call(token, "delete_item", { entity: "task", id: created.id });
+        const entries = await prisma.agentWrite.findMany({
+          orderBy: { createdAt: "asc" }
+        });
+        const [createEntry, updateEntry, deleteEntry] = entries;
+
+        await undoAgentWrite(deleteEntry.id);
+        const restored = await prisma.task.findUnique({
+          where: { id: created.id },
+          include: { tags: true }
+        });
+        expect(restored).toMatchObject({
+          title: "Changed",
+          priority: "urgent"
+        });
+        expect(restored!.tags.map((t) => t.id)).toEqual([tag.id]);
+
+        await undoAgentWrite(updateEntry.id);
+        expect(
+          (await prisma.task.findUnique({ where: { id: created.id } }))!.title
+        ).toBe("Made");
+
+        await undoAgentWrite(createEntry.id);
+        expect(await prisma.task.count()).toBe(0);
+        await expect(undoAgentWrite(createEntry.id)).rejects.toBeInstanceOf(
+          UndoRefused
+        );
+      });
+
+      it("refuses to undo over an edit the owner made afterwards", async () => {
+        const token = await writer();
+        const created = payload(
+          await call(token, "create_item", {
+            entity: "task",
+            fields: { title: "Made" }
+          })
+        ).created;
+        await call(token, "update_item", {
+          entity: "task",
+          id: created.id,
+          fields: { title: "By agent" }
+        });
+        await prisma.task.update({
+          where: { id: created.id },
+          data: { title: "By owner" }
+        });
+        const update = (
+          await prisma.agentWrite.findMany({
+            orderBy: { createdAt: "asc" }
+          })
+        )[1];
+        await expect(undoAgentWrite(update.id)).rejects.toThrow(
+          /edited afterwards/
+        );
+        expect(
+          (await prisma.task.findUnique({ where: { id: created.id } }))!.title
+        ).toBe("By owner");
+      });
+
+      it("leaves a link empty when the linked project is gone", async () => {
+        const token = await writer();
+        const project = await prisma.project.create({ data: { title: "P" } });
+        const task = payload(
+          await call(token, "create_item", {
+            entity: "task",
+            fields: { title: "T", projectId: project.id }
+          })
+        ).created;
+        await call(token, "delete_item", { entity: "task", id: task.id });
+        await prisma.project.delete({ where: { id: project.id } });
+        const entry = (
+          await prisma.agentWrite.findMany({
+            where: { operation: "delete" }
+          })
+        )[0];
+        await undoAgentWrite(entry.id);
+        expect(
+          (await prisma.task.findUnique({ where: { id: task.id } }))!.projectId
+        ).toBeNull();
+      });
     });
   });
 });
