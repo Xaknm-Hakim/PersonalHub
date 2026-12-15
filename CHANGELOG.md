@@ -4,6 +4,10 @@ All notable changes to PersonalHub are recorded here. Versions follow the produc
 
 ## [Unreleased]
 
+### Fixed
+
+- Remote MCP consent could never be approved: the consent page sent `Referrer-Policy: no-referrer`, which makes browsers send `Origin: null` on its own form POST, so the same-origin check refused it. The header is removed, and every consent rejection now logs a reason (`remote_mcp_consent_rejected`) with no secrets.
+
 ### Added
 
 - Remote MCP access, Phase 1, behind `PERSONALHUB_REMOTE_MCP` (default off; Ansible variable `personalhub_remote_mcp_enabled`). An OAuth 2.1 server (dynamic client registration limited to Claude's callback URL, PKCE S256, rotating refresh tokens) and a stateless `/mcp` endpoint with one synthetic `ping` tool and no PersonalHub data. Settings lists and revokes grants. See `docs/REMOTE-MCP.md`.
