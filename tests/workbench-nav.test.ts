@@ -27,6 +27,7 @@ describe("workbench navigation model", () => {
       ["Today", "/"],
       ["Inbox", "/inbox"],
       ["Plan", "/planning"],
+      ["Brainer", "/brainer"],
       ["Projects", "/projects"],
       ["Notes", "/notes"],
       ["Calendar", "/calendar"]
@@ -86,8 +87,8 @@ describe("workbench navigation model", () => {
       expect(covered.has(item.href), item.href).toBe(true);
   });
 
-  it("links only to existing routes, plus the Workbench-owned /inbox and /planning routes", () => {
-    const workbenchOwned = new Set(["/inbox", "/planning"]);
+  it("links only to existing routes, plus the Workbench-owned /inbox, /planning and /brainer routes", () => {
+    const workbenchOwned = new Set(["/inbox", "/planning", "/brainer"]);
     for (const d of [
       ...primaryDestinations,
       ...moreDestinations,
