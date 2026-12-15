@@ -190,6 +190,19 @@ export async function createEntity(
       row = await createTag(fields);
       break;
   }
+  // Calendar ownership: the agent writes its own calendar event, so PersonalHub's
+  // Google sync must not project items it creates. Items the owner creates in the
+  // app keep the default and sync as before.
+  if (entity === "task")
+    await prisma.task.update({
+      where: { id: row.id },
+      data: { calendarProjectionSkipped: true }
+    });
+  if (entity === "assignment")
+    await prisma.assignment.update({
+      where: { id: row.id },
+      data: { calendarProjectionSkipped: true }
+    });
   const after = await loadSnapshot(entity, row.id);
   await journal(actor, "create", entity, row.id, "create", null, after);
   return after;

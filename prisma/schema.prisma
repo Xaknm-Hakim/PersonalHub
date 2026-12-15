@@ -65,6 +65,9 @@ model Task {
   dueDate DateTime? @db.Date
   completedAt DateTime?
   projectId String?
+  // True when a remote agent (Claude Duet) created the task. Its calendar event
+  // is written by the agent itself, so the Google sync must not project it.
+  calendarProjectionSkipped Boolean @default(false)
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   project Project? @relation(fields: [projectId], references: [id], onDelete: SetNull)
@@ -84,6 +87,8 @@ model Assignment {
   startDate DateTime? @db.Date
   deadline DateTime @db.Date
   completedAt DateTime?
+  // True when a remote agent (Claude Duet) created the assignment; see Task.
+  calendarProjectionSkipped Boolean @default(false)
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   notes Note[]
