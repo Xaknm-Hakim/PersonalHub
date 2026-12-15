@@ -10,6 +10,7 @@ export type WorkbenchIconName =
   | "today"
   | "inbox"
   | "plan"
+  | "brainer"
   | "projects"
   | "notes"
   | "calendar"
@@ -37,6 +38,7 @@ export const primaryDestinations: readonly WorkbenchDestination[] = [
     temporary: false
   },
   { href: "/planning", label: "Plan", icon: "plan", temporary: false },
+  { href: "/brainer", label: "Brainer", icon: "brainer", temporary: false },
   { href: "/projects", label: "Projects", icon: "projects", temporary: false },
   { href: "/notes", label: "Notes", icon: "notes", temporary: false },
   { href: "/calendar", label: "Calendar", icon: "calendar", temporary: false }

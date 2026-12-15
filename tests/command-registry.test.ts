@@ -60,6 +60,7 @@ describe("workbench registry", () => {
         "/",
         "/inbox",
         "/planning",
+        "/brainer",
         "/projects",
         "/notes",
         "/calendar",
