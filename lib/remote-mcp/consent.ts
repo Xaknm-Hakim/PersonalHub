@@ -33,10 +33,16 @@ button.secondary,a.btn{background:transparent;color:#2f5d46}
 @media (prefers-color-scheme:dark){body{background:#161b18;color:#e6e9e3}.card{background:#1d2420;border-color:#2e3631}button.secondary,a.btn{color:#7fbf9c;border-color:#7fbf9c}button.primary{background:#7fbf9c;color:#10231a;border-color:#7fbf9c}.muted{color:#9aa49c}}
 </style></head><body><main><div class="card">${body}</div></main></body></html>`;
 
+/**
+ * Every field the POST handler re-validates must be a hidden input here: the
+ * POST is checked against exactly what the browser sends back.
+ */
 export type ConsentFields = {
   client_id: string;
   redirect_uri: string;
+  response_type: "code";
   code_challenge: string;
+  code_challenge_method: "S256";
   state: string;
   resource: string;
 };

@@ -94,16 +94,43 @@ function authorizeFields(clientId: string, extra: Record<string, string> = {}) {
   };
 }
 
+const unescapeHtml = (value: string) =>
+  value
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&amp;/g, "&");
+
+/** The hidden inputs of the real consent form, exactly as a browser would submit them. */
+function consentFormFields(html: string) {
+  const fields: Record<string, string> = {};
+  for (const match of html.matchAll(
+    /<input type="hidden" name="([a-z_]+)" value="([^"]*)">/g
+  ))
+    fields[match[1]] = unescapeHtml(match[2]);
+  return fields;
+}
+
+/**
+ * Approves through the real consent page: GET the page, then POST only what
+ * the page's form contains. Posting hand-built fields once hid a missing
+ * hidden input (response_type) that broke every real approval.
+ */
 async function approve(clientId: string) {
   session.current = { ownerId: "owner" };
+  const page = await authorizeGet(
+    new Request(
+      `${origin}/oauth/authorize?${new URLSearchParams(authorizeFields(clientId))}`
+    )
+  );
+  expect(page.status).toBe(200);
+  const fields = consentFormFields(await page.text());
   const response = await authorizePost(
     form(
       `${origin}/oauth/authorize`,
-      { ...authorizeFields(clientId), decision: "approve" },
-      {
-        origin,
-        host: "hub.example.test"
-      }
+      { ...fields, decision: "approve" },
+      { origin, host: "hub.example.test" }
     )
   );
   expect(response.status).toBe(303);
@@ -299,6 +326,25 @@ describe("remote MCP OAuth and /mcp", () => {
       expect(location.searchParams.get("error")).toBeTruthy();
       expect(location.searchParams.get("state")).toBe("state-1");
     }
+  });
+
+  it("renders a consent form that carries every field the POST re-validates", async () => {
+    const clientId = await registerClient();
+    session.current = { ownerId: "owner" };
+    const page = await authorizeGet(
+      new Request(
+        `${origin}/oauth/authorize?${new URLSearchParams(authorizeFields(clientId))}`
+      )
+    );
+    expect(consentFormFields(await page.text())).toEqual({
+      client_id: clientId,
+      redirect_uri: callback,
+      response_type: "code",
+      code_challenge: challenge,
+      code_challenge_method: "S256",
+      state: "state-1",
+      resource: `${origin}/mcp`
+    });
   });
 
   it("approves and denies consent, with issuer, state and a single-use code", async () => {

@@ -209,7 +209,9 @@ describe("consent page and CSP", () => {
     const html = consentPage('<script>alert(1)</script>"', {
       client_id: 'a"b',
       redirect_uri: "https://claude.ai/api/mcp/auth_callback",
+      response_type: "code",
       code_challenge: "x",
+      code_challenge_method: "S256",
       state: "<s>",
       resource: "r"
     });
