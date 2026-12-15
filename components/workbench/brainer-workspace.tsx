@@ -434,7 +434,7 @@ export function BrainerWorkspace({
                   <p className="-mt-1 text-sm text-muted-foreground">
                     {quadrantDescription[q]}
                   </p>
-                  <div className="flex flex-col gap-2">
+                  <div className="flex max-h-[18rem] flex-col gap-2 overflow-y-auto overscroll-contain pr-1">
                     {list.length ? (
                       list.map((x) => chip(x, "short"))
                     ) : (
