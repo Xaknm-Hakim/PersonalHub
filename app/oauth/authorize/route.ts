@@ -23,9 +23,20 @@ export const dynamic = "force-dynamic";
 
 const pageHeaders = {
   "Content-Type": "text/html; charset=utf-8",
-  "Cache-Control": "no-store",
-  "Referrer-Policy": "no-referrer"
+  "Cache-Control": "no-store"
+  // Do not set Referrer-Policy: no-referrer here. With that policy browsers
+  // send "Origin: null" on this page's own same-origin form POST, which the
+  // same-origin check then (correctly) refuses, so consent could never be
+  // approved. The site-wide "same-origin" policy from proxy.ts applies.
 };
+
+/** Why a consent step was refused. Never includes tokens, codes or secrets. */
+const reject = (
+  phase: "get" | "post",
+  reason: string,
+  extra: Record<string, boolean | string> = {}
+) =>
+  logEvent("warn", "remote_mcp_consent_rejected", { phase, reason, ...extra });
 const html = (body: string, status = 200) =>
   new NextResponse(body, { status, headers: pageHeaders });
 
@@ -45,7 +56,8 @@ type Validated =
  */
 async function validate(
   params: URLSearchParams,
-  urls: NonNullable<ReturnType<typeof remoteMcpContext>>
+  urls: NonNullable<ReturnType<typeof remoteMcpContext>>,
+  phase: "get" | "post"
 ): Promise<Validated> {
   const bad = (message: string): Validated => ({
     ok: false,
@@ -53,10 +65,16 @@ async function validate(
   });
   const client = await findClient(params.get("client_id"));
   const redirectUri = params.get("redirect_uri") ?? "";
-  if (!client || !client.redirectUris.includes(redirectUri))
+  if (!client) {
+    reject(phase, "client_unknown");
     return bad("The connector is not recognised.");
+  }
+  if (!client.redirectUris.includes(redirectUri)) {
+    reject(phase, "redirect_uri_mismatch");
+    return bad("The connector is not recognised.");
+  }
   const state = (params.get("state") ?? "").slice(0, 512);
-  const reject = (error: string, description: string) => {
+  const redirectBack = (error: string, description: string) => {
     const target = new URL(redirectUri);
     target.searchParams.set("error", error);
     target.searchParams.set("error_description", description);
@@ -67,24 +85,28 @@ async function validate(
   const challenge = params.get("code_challenge") ?? "";
   const resource = params.get("resource") ?? urls.resource;
   let failure: Validated | null = null;
-  if (params.get("response_type") !== "code")
+  if (params.get("response_type") !== "code") {
+    reject(phase, "response_type");
     failure = {
       ok: false,
-      page: reject("unsupported_response_type", "Only code is supported.")
+      page: redirectBack("unsupported_response_type", "Only code is supported.")
     };
-  else if (
+  } else if (
     params.get("code_challenge_method") !== "S256" ||
     !isValidChallenge(challenge)
-  )
+  ) {
+    reject(phase, "pkce_s256_required");
     failure = {
       ok: false,
-      page: reject("invalid_request", "PKCE with S256 is required.")
+      page: redirectBack("invalid_request", "PKCE with S256 is required.")
     };
-  else if (resource !== urls.resource)
+  } else if (resource !== urls.resource) {
+    reject(phase, "resource_mismatch");
     failure = {
       ok: false,
-      page: reject("invalid_target", "Unknown resource.")
+      page: redirectBack("invalid_target", "Unknown resource.")
     };
+  }
   if (failure) return failure;
   return {
     ok: true,
@@ -96,7 +118,7 @@ async function validate(
       state,
       resource
     },
-    reject
+    reject: redirectBack
   };
 }
 
@@ -116,9 +138,16 @@ export async function GET(request: Request) {
     const url = new URL(request.url);
     return html(bouncePage(`${urls.origin}${url.pathname}${url.search}`));
   }
-  const validated = await validate(new URL(request.url).searchParams, urls);
+  const validated = await validate(
+    new URL(request.url).searchParams,
+    urls,
+    "get"
+  );
   if (!validated.ok) return validated.page;
-  if (!(await optionalOwnerSession())) return html(signInPage(), 401);
+  if (!(await optionalOwnerSession())) {
+    reject("get", "no_owner_session");
+    return html(signInPage(), 401);
+  }
   return html(consentPage(validated.clientName, validated.fields));
 }
 
@@ -131,15 +160,41 @@ export async function POST(request: Request) {
       process.env.PERSONALHUB_TRUST_PROXY === "true"
     );
   } catch {
+    // Facts only, no values: lets the owner see whether the browser sent no
+    // Origin, "null", or a different host.
+    const origin = request.headers.get("origin");
+    reject("post", "origin_check_failed", {
+      originPresent: origin !== null,
+      originIsNull: origin === "null",
+      sameHost: origin
+        ? (() => {
+            try {
+              return new URL(origin).host === request.headers.get("host");
+            } catch {
+              return false;
+            }
+          })()
+        : false,
+      forwardedHostPresent: request.headers.get("x-forwarded-host") !== null,
+      secFetchSite: request.headers.get("sec-fetch-site") ?? "absent"
+    });
     return html(errorPage("This request did not come from PersonalHub."), 403);
   }
   const session = await optionalOwnerSession();
-  if (!session) return html(signInPage(), 401);
+  if (!session) {
+    reject("post", "no_owner_session");
+    return html(signInPage(), 401);
+  }
   const text = await boundedText(request, 8 * 1024);
-  if (text === null) return html(errorPage("Request is too large."), 413);
+  if (text === null) {
+    reject("post", "body_too_large");
+    return html(errorPage("Request is too large."), 413);
+  }
   const form = new URLSearchParams(text);
-  const validated = await validate(form, urls);
+  const validated = await validate(form, urls, "post");
   if (!validated.ok) return validated.page;
+  if (form.get("decision") !== "approve" && form.get("decision") !== "deny")
+    reject("post", "decision_missing");
   if (form.get("decision") !== "approve") {
     logEvent("info", "remote_mcp_consent_denied", {
       clientId: validated.fields.client_id

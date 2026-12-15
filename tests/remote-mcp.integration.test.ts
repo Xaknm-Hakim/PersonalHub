@@ -321,6 +321,73 @@ describe("remote MCP OAuth and /mcp", () => {
     expect(await prisma.oAuthAuthCode.count()).toBe(1);
   });
 
+  it("does not tell browsers to drop Origin on the consent form", async () => {
+    // Referrer-Policy: no-referrer makes browsers send "Origin: null" on a
+    // same-origin form POST, which made real consent impossible.
+    const clientId = await registerClient();
+    session.current = { ownerId: "owner" };
+    const url = `${origin}/oauth/authorize?${new URLSearchParams(authorizeFields(clientId))}`;
+    const consent = await authorizeGet(new Request(url));
+    expect(consent.status).toBe(200);
+    expect(consent.headers.get("referrer-policy")).toBeNull();
+  });
+
+  it("logs why a consent POST was refused, without secrets", async () => {
+    const clientId = await registerClient();
+    session.current = { ownerId: "owner" };
+    const logs: string[] = [];
+    const spy = vi.spyOn(console, "log").mockImplementation((line) => {
+      logs.push(String(line));
+    });
+    try {
+      const nullOrigin = await authorizePost(
+        form(
+          `${origin}/oauth/authorize`,
+          { ...authorizeFields(clientId), decision: "approve" },
+          { origin: "null", host: "hub.example.test" }
+        )
+      );
+      expect(nullOrigin.status).toBe(403);
+      await authorizePost(
+        form(
+          `${origin}/oauth/authorize`,
+          {
+            ...authorizeFields(clientId, {
+              resource: "https://other.example/mcp"
+            }),
+            decision: "approve"
+          },
+          { origin, host: "hub.example.test" }
+        )
+      );
+      await authorizePost(
+        form(
+          `${origin}/oauth/authorize`,
+          { ...authorizeFields("nope"), decision: "approve" },
+          { origin, host: "hub.example.test" }
+        )
+      );
+    } finally {
+      spy.mockRestore();
+    }
+    const events = logs
+      .filter((line) => line.includes("remote_mcp_consent_rejected"))
+      .map((line) => JSON.parse(line));
+    expect(events.map((event) => event.reason)).toEqual([
+      "origin_check_failed",
+      "resource_mismatch",
+      "client_unknown"
+    ]);
+    expect(events[0]).toMatchObject({
+      originPresent: true,
+      originIsNull: true
+    });
+    for (const line of logs) {
+      expect(line).not.toContain(challenge);
+      expect(line).not.toMatch(/phc1\.|phm1\.|phr1\./);
+    }
+  });
+
   it("rejects consent posted from another origin or without a session", async () => {
     const clientId = await registerClient();
     session.current = { ownerId: "owner" };
