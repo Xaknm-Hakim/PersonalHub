@@ -1,0 +1,717 @@
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { prisma } from "@/lib/prisma";
+import { verifyApiBearer } from "@/lib/auth/api-tokens";
+import {
+  assertDisposableDatabase,
+  disposableDatabase
+} from "./support/disposable-database";
+import { codeChallengeFor } from "@/lib/remote-mcp/oauth";
+import { resetRateLimits } from "@/lib/remote-mcp/rate-limit";
+
+const session = vi.hoisted(() => ({
+  current: null as null | { ownerId: string }
+}));
+vi.mock("@/lib/auth/web-session", () => ({
+  optionalOwnerSession: async () => session.current
+}));
+
+import { POST as register } from "@/app/oauth/register/route";
+import {
+  GET as authorizeGet,
+  POST as authorizePost
+} from "@/app/oauth/authorize/route";
+import { POST as tokenPost } from "@/app/oauth/token/route";
+import { POST as revokePost } from "@/app/oauth/revoke/route";
+import { POST as mcpPost, GET as mcpGet } from "@/app/mcp/route";
+import { GET as authServerMetadata } from "@/app/.well-known/oauth-authorization-server/route";
+import { GET as resourceMetadata } from "@/app/.well-known/oauth-protected-resource/mcp/route";
+
+disposableDatabase();
+
+const origin = "https://hub.example.test";
+const callback = "https://claude.ai/api/mcp/auth_callback";
+const verifier = "a".repeat(43);
+const challenge = codeChallengeFor(verifier);
+
+async function clean() {
+  await assertDisposableDatabase((sql) => prisma.$queryRawUnsafe(sql));
+  await prisma.oAuthAuthCode.deleteMany();
+  await prisma.oAuthToken.deleteMany();
+  await prisma.oAuthGrant.deleteMany();
+  await prisma.oAuthClient.deleteMany();
+  await prisma.apiToken.deleteMany();
+  await prisma.session.deleteMany();
+  await prisma.owner.deleteMany();
+  await prisma.owner.create({ data: { id: "owner", passwordHash: "x" } });
+}
+
+const json = (
+  url: string,
+  body: unknown,
+  headers: Record<string, string> = {}
+) =>
+  new Request(url, {
+    method: "POST",
+    headers: { "content-type": "application/json", ...headers },
+    body: JSON.stringify(body)
+  });
+const form = (
+  url: string,
+  fields: Record<string, string>,
+  headers: Record<string, string> = {}
+) =>
+  new Request(url, {
+    method: "POST",
+    headers: {
+      "content-type": "application/x-www-form-urlencoded",
+      ...headers
+    },
+    body: new URLSearchParams(fields).toString()
+  });
+
+async function registerClient() {
+  const response = await register(
+    json(`${origin}/oauth/register`, {
+      client_name: "Claude",
+      redirect_uris: [callback],
+      token_endpoint_auth_method: "none"
+    })
+  );
+  expect(response.status).toBe(201);
+  return (await response.json()).client_id as string;
+}
+
+function authorizeFields(clientId: string, extra: Record<string, string> = {}) {
+  return {
+    client_id: clientId,
+    redirect_uri: callback,
+    response_type: "code",
+    code_challenge: challenge,
+    code_challenge_method: "S256",
+    state: "state-1",
+    resource: `${origin}/mcp`,
+    ...extra
+  };
+}
+
+async function approve(clientId: string) {
+  session.current = { ownerId: "owner" };
+  const response = await authorizePost(
+    form(
+      `${origin}/oauth/authorize`,
+      { ...authorizeFields(clientId), decision: "approve" },
+      {
+        origin,
+        host: "hub.example.test"
+      }
+    )
+  );
+  expect(response.status).toBe(303);
+  return new URL(response.headers.get("location")!);
+}
+
+async function tokens(clientId: string) {
+  const location = await approve(clientId);
+  const code = location.searchParams.get("code")!;
+  const response = await tokenPost(
+    form(`${origin}/oauth/token`, {
+      grant_type: "authorization_code",
+      client_id: clientId,
+      code,
+      redirect_uri: callback,
+      code_verifier: verifier
+    })
+  );
+  return { code, response, body: await response.json() };
+}
+
+const rpc = (
+  token: string | null,
+  body: unknown,
+  headers: Record<string, string> = {}
+) =>
+  mcpPost(
+    json(`${origin}/mcp`, body, {
+      ...(token ? { authorization: `Bearer ${token}` } : {}),
+      ...headers
+    })
+  );
+
+describe("remote MCP OAuth and /mcp", () => {
+  beforeEach(async () => {
+    vi.stubEnv("PERSONALHUB_REMOTE_MCP", "true");
+    vi.stubEnv("PERSONALHUB_PUBLIC_ORIGIN", origin);
+    vi.stubEnv("PERSONALHUB_TRUST_PROXY", "false");
+    session.current = null;
+    resetRateLimits();
+    await clean();
+  });
+  afterAll(async () => {
+    vi.unstubAllEnvs();
+    await prisma.$disconnect();
+  });
+
+  it("answers 404 on every route when the flag is off", async () => {
+    vi.stubEnv("PERSONALHUB_REMOTE_MCP", "false");
+    const responses = await Promise.all([
+      register(json(`${origin}/oauth/register`, {})),
+      authorizeGet(new Request(`${origin}/oauth/authorize`)),
+      authorizePost(form(`${origin}/oauth/authorize`, {})),
+      tokenPost(form(`${origin}/oauth/token`, {})),
+      revokePost(form(`${origin}/oauth/revoke`, {})),
+      rpc("x", { jsonrpc: "2.0", id: 1, method: "ping" }),
+      mcpGet(),
+      authServerMetadata(),
+      resourceMetadata()
+    ]);
+    for (const response of responses) expect(response.status).toBe(404);
+  });
+
+  it("publishes discovery metadata with S256 PKCE and public clients", async () => {
+    const authServer = await (await authServerMetadata()).json();
+    expect(authServer).toMatchObject({
+      issuer: origin,
+      code_challenge_methods_supported: ["S256"],
+      token_endpoint_auth_methods_supported: ["none"],
+      registration_endpoint: `${origin}/oauth/register`
+    });
+    const resource = await (await resourceMetadata()).json();
+    expect(resource).toMatchObject({
+      resource: `${origin}/mcp`,
+      authorization_servers: [origin],
+      scopes_supported: ["read"]
+    });
+  });
+
+  it("registers only Claude's callback as a public client", async () => {
+    expect(await registerClient()).toBeTruthy();
+    for (const body of [
+      { redirect_uris: ["https://evil.example/cb"] },
+      { redirect_uris: [callback, "https://evil.example/cb"] },
+      { redirect_uris: [] },
+      {
+        redirect_uris: [callback],
+        token_endpoint_auth_method: "client_secret_basic"
+      },
+      { redirect_uris: [callback], grant_types: ["client_credentials"] }
+    ]) {
+      const response = await register(json(`${origin}/oauth/register`, body));
+      expect(response.status).toBe(400);
+    }
+    expect(
+      (await register(json(`${origin}/oauth/register`, "[]"))).status
+    ).toBe(400);
+  });
+
+  it("caps the number of registered clients", async () => {
+    await prisma.oAuthClient.createMany({
+      data: Array.from({ length: 20 }, (_, i) => ({
+        id: `client-id-for-the-cap-test-${i}`,
+        name: "Filler",
+        redirectUris: [callback]
+      }))
+    });
+    const response = await register(
+      json(`${origin}/oauth/register`, { redirect_uris: [callback] })
+    );
+    expect(response.status).toBe(429);
+    expect((await response.json()).error).toBe("too_many_clients");
+  });
+
+  it("rate limits registration", async () => {
+    let last = 0;
+    for (let i = 0; i < 11; i += 1)
+      last = (
+        await register(
+          json(`${origin}/oauth/register`, {
+            redirect_uris: ["https://x.example"]
+          })
+        )
+      ).status;
+    expect(last).toBe(429);
+  });
+
+  it("bounces a cross-site authorize request through a same-site page", async () => {
+    const clientId = await registerClient();
+    const query = new URLSearchParams(authorizeFields(clientId)).toString();
+    const response = await authorizeGet(
+      new Request(`${origin}/oauth/authorize?${query}`, {
+        headers: { "sec-fetch-site": "cross-site" }
+      })
+    );
+    const html = await response.text();
+    expect(html).toContain('http-equiv="refresh"');
+    expect(html).toContain(`${origin}/oauth/authorize?`);
+    expect(html).not.toMatch(/Allow read-only/);
+  });
+
+  it("asks an unauthenticated owner to sign in and shows consent to a signed-in owner", async () => {
+    const clientId = await registerClient();
+    const url = `${origin}/oauth/authorize?${new URLSearchParams(authorizeFields(clientId))}`;
+    const signedOut = await authorizeGet(new Request(url));
+    expect(signedOut.status).toBe(401);
+    expect(await signedOut.text()).toContain("Sign in");
+    session.current = { ownerId: "owner" };
+    const consent = await (await authorizeGet(new Request(url))).text();
+    expect(consent).toContain("read-only");
+    expect(consent).toContain("Claude");
+    expect(consent).toContain('name="decision" value="approve"');
+  });
+
+  it("never redirects to an unregistered redirect URI", async () => {
+    const clientId = await registerClient();
+    session.current = { ownerId: "owner" };
+    const response = await authorizeGet(
+      new Request(
+        `${origin}/oauth/authorize?${new URLSearchParams(
+          authorizeFields(clientId, { redirect_uri: "https://evil.example/cb" })
+        )}`
+      )
+    );
+    expect(response.status).toBe(400);
+    expect(response.headers.get("location")).toBeNull();
+    const unknown = await authorizeGet(
+      new Request(
+        `${origin}/oauth/authorize?${new URLSearchParams(authorizeFields("nope"))}`
+      )
+    );
+    expect(unknown.status).toBe(400);
+  });
+
+  it("redirects protocol errors back to the verified callback", async () => {
+    const clientId = await registerClient();
+    session.current = { ownerId: "owner" };
+    const cases: Record<string, string>[] = [
+      { code_challenge_method: "plain" },
+      { code_challenge: "short" },
+      { response_type: "token" },
+      { resource: "https://other.example/mcp" }
+    ];
+    for (const extra of cases) {
+      const response = await authorizeGet(
+        new Request(
+          `${origin}/oauth/authorize?${new URLSearchParams(authorizeFields(clientId, extra))}`
+        )
+      );
+      expect(response.status).toBe(303);
+      const location = new URL(response.headers.get("location")!);
+      expect(`${location.origin}${location.pathname}`).toBe(callback);
+      expect(location.searchParams.get("error")).toBeTruthy();
+      expect(location.searchParams.get("state")).toBe("state-1");
+    }
+  });
+
+  it("approves and denies consent, with issuer, state and a single-use code", async () => {
+    const clientId = await registerClient();
+    const location = await approve(clientId);
+    expect(`${location.origin}${location.pathname}`).toBe(callback);
+    expect(location.searchParams.get("state")).toBe("state-1");
+    expect(location.searchParams.get("iss")).toBe(origin);
+    expect(location.searchParams.get("code")).toMatch(/^phc1\./);
+    const denied = await authorizePost(
+      form(
+        `${origin}/oauth/authorize`,
+        { ...authorizeFields(clientId), decision: "deny" },
+        { origin, host: "hub.example.test" }
+      )
+    );
+    expect(
+      new URL(denied.headers.get("location")!).searchParams.get("error")
+    ).toBe("access_denied");
+    expect(await prisma.oAuthAuthCode.count()).toBe(1);
+  });
+
+  it("rejects consent posted from another origin or without a session", async () => {
+    const clientId = await registerClient();
+    session.current = { ownerId: "owner" };
+    const foreign = await authorizePost(
+      form(
+        `${origin}/oauth/authorize`,
+        { ...authorizeFields(clientId), decision: "approve" },
+        { origin: "https://evil.example", host: "hub.example.test" }
+      )
+    );
+    expect(foreign.status).toBe(403);
+    const missing = await authorizePost(
+      form(`${origin}/oauth/authorize`, {
+        ...authorizeFields(clientId),
+        decision: "approve"
+      })
+    );
+    expect(missing.status).toBe(403);
+    session.current = null;
+    const signedOut = await authorizePost(
+      form(
+        `${origin}/oauth/authorize`,
+        { ...authorizeFields(clientId), decision: "approve" },
+        { origin, host: "hub.example.test" }
+      )
+    );
+    expect(signedOut.status).toBe(401);
+    expect(await prisma.oAuthAuthCode.count()).toBe(0);
+  });
+
+  it("exchanges a code for read-only tokens stored only as hashes", async () => {
+    const clientId = await registerClient();
+    const { response, body } = await tokens(clientId);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(body).toMatchObject({
+      token_type: "Bearer",
+      scope: "read",
+      expires_in: 3600
+    });
+    expect(body.access_token).toMatch(/^phm1\./);
+    const stored = await prisma.oAuthToken.findMany();
+    expect(stored).toHaveLength(2);
+    for (const row of stored)
+      expect([body.access_token, body.refresh_token]).not.toContain(
+        row.tokenHash
+      );
+    const grant = await prisma.oAuthGrant.findFirstOrThrow();
+    expect(grant.groups).toEqual(["ping"]);
+    expect(grant.expiresAt.getTime() - Date.now()).toBeGreaterThan(
+      89 * 86400_000
+    );
+    expect(grant.expiresAt.getTime() - Date.now()).toBeLessThanOrEqual(
+      90 * 86400_000
+    );
+  });
+
+  it("burns the code on a wrong verifier, redirect URI, client or resource", async () => {
+    const clientId = await registerClient();
+    const other = await registerClient();
+    const attempts: Record<string, string>[] = [
+      { code_verifier: "b".repeat(43) },
+      { redirect_uri: "https://claude.ai/other" },
+      { client_id: other },
+      { resource: "https://other.example/mcp" }
+    ];
+    for (const override of attempts) {
+      const code = (await approve(clientId)).searchParams.get("code")!;
+      const bad = await tokenPost(
+        form(`${origin}/oauth/token`, {
+          grant_type: "authorization_code",
+          client_id: clientId,
+          code,
+          redirect_uri: callback,
+          code_verifier: verifier,
+          ...override
+        })
+      );
+      expect(bad.status).toBe(400);
+      expect((await bad.json()).error).toBe("invalid_grant");
+      const retry = await tokenPost(
+        form(`${origin}/oauth/token`, {
+          grant_type: "authorization_code",
+          client_id: clientId,
+          code,
+          redirect_uri: callback,
+          code_verifier: verifier
+        })
+      );
+      expect(retry.status).toBe(400);
+    }
+    expect(await prisma.oAuthGrant.count()).toBe(0);
+  });
+
+  it("rejects expired codes and a replayed code revokes the grant it created", async () => {
+    const clientId = await registerClient();
+    const { code, body } = await tokens(clientId);
+    const call = () =>
+      rpc(body.access_token, { jsonrpc: "2.0", id: 1, method: "tools/list" });
+    expect((await call()).status).toBe(200);
+    const replay = await tokenPost(
+      form(`${origin}/oauth/token`, {
+        grant_type: "authorization_code",
+        client_id: clientId,
+        code,
+        redirect_uri: callback,
+        code_verifier: verifier
+      })
+    );
+    expect(replay.status).toBe(400);
+    expect((await call()).status).toBe(401);
+    const expired = (await approve(clientId)).searchParams.get("code")!;
+    await prisma.oAuthAuthCode.updateMany({
+      data: { expiresAt: new Date(Date.now() - 1000) }
+    });
+    const late = await tokenPost(
+      form(`${origin}/oauth/token`, {
+        grant_type: "authorization_code",
+        client_id: clientId,
+        code: expired,
+        redirect_uri: callback,
+        code_verifier: verifier
+      })
+    );
+    expect(late.status).toBe(400);
+  });
+
+  it("requires a form body and a known client at the token endpoint", async () => {
+    const clientId = await registerClient();
+    const wrongType = await tokenPost(
+      json(`${origin}/oauth/token`, { grant_type: "refresh_token" })
+    );
+    expect(wrongType.status).toBe(400);
+    const unknown = await tokenPost(
+      form(`${origin}/oauth/token`, {
+        grant_type: "refresh_token",
+        client_id: "nope"
+      })
+    );
+    expect(unknown.status).toBe(401);
+    const unsupported = await tokenPost(
+      form(`${origin}/oauth/token`, {
+        grant_type: "client_credentials",
+        client_id: clientId
+      })
+    );
+    expect((await unsupported.json()).error).toBe("unsupported_grant_type");
+  });
+
+  it("rotates refresh tokens and revokes the grant if an old one is reused", async () => {
+    const clientId = await registerClient();
+    const first = (await tokens(clientId)).body;
+    const refresh = (token: string, client = clientId) =>
+      tokenPost(
+        form(`${origin}/oauth/token`, {
+          grant_type: "refresh_token",
+          client_id: client,
+          refresh_token: token
+        })
+      );
+    const rotated = await refresh(first.refresh_token);
+    expect(rotated.status).toBe(200);
+    const second = await rotated.json();
+    expect(second.refresh_token).not.toBe(first.refresh_token);
+    expect(second.access_token).not.toBe(first.access_token);
+    // The previous access token no longer works after rotation.
+    expect(
+      (await rpc(first.access_token, { jsonrpc: "2.0", id: 1, method: "ping" }))
+        .status
+    ).toBe(401);
+    expect(
+      (
+        await rpc(second.access_token, {
+          jsonrpc: "2.0",
+          id: 1,
+          method: "ping"
+        })
+      ).status
+    ).toBe(200);
+    const stolen = await refresh(first.refresh_token);
+    expect(stolen.status).toBe(400);
+    expect(
+      (
+        await rpc(second.access_token, {
+          jsonrpc: "2.0",
+          id: 1,
+          method: "ping"
+        })
+      ).status
+    ).toBe(401);
+    expect((await refresh(second.refresh_token)).status).toBe(400);
+  });
+
+  it("refuses a refresh token presented by another client", async () => {
+    const clientId = await registerClient();
+    const other = await registerClient();
+    const first = (await tokens(clientId)).body;
+    const response = await tokenPost(
+      form(`${origin}/oauth/token`, {
+        grant_type: "refresh_token",
+        client_id: other,
+        refresh_token: first.refresh_token
+      })
+    );
+    expect(response.status).toBe(400);
+  });
+
+  it("revokes a whole grant through /oauth/revoke and rejects other clients", async () => {
+    const clientId = await registerClient();
+    const other = await registerClient();
+    const { body } = await tokens(clientId);
+    await revokePost(
+      form(`${origin}/oauth/revoke`, {
+        client_id: other,
+        token: body.refresh_token
+      })
+    );
+    expect(
+      (await rpc(body.access_token, { jsonrpc: "2.0", id: 1, method: "ping" }))
+        .status
+    ).toBe(200);
+    const done = await revokePost(
+      form(`${origin}/oauth/revoke`, {
+        client_id: clientId,
+        token: body.refresh_token
+      })
+    );
+    expect(done.status).toBe(200);
+    expect(
+      (await rpc(body.access_token, { jsonrpc: "2.0", id: 1, method: "ping" }))
+        .status
+    ).toBe(401);
+  });
+
+  it("serves MCP only to a valid access token", async () => {
+    const unauthenticated = await rpc(null, {
+      jsonrpc: "2.0",
+      id: 1,
+      method: "ping"
+    });
+    expect(unauthenticated.status).toBe(401);
+    expect(unauthenticated.headers.get("www-authenticate")).toBe(
+      `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp", scope="read"`
+    );
+    expect(
+      (await rpc("phm1.nope", { jsonrpc: "2.0", id: 1, method: "ping" })).status
+    ).toBe(401);
+    const clientId = await registerClient();
+    const { body } = await tokens(clientId);
+    const init = await (
+      await rpc(body.access_token, {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: {
+          protocolVersion: "2025-06-18",
+          capabilities: {},
+          clientInfo: { name: "t", version: "1" }
+        }
+      })
+    ).json();
+    expect(init.result.serverInfo.name).toBe("personalhub");
+    const listed = await (
+      await rpc(body.access_token, {
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/list"
+      })
+    ).json();
+    expect(
+      listed.result.tools.map((tool: { name: string }) => tool.name)
+    ).toEqual(["ping"]);
+    const called = await (
+      await rpc(body.access_token, {
+        jsonrpc: "2.0",
+        id: 3,
+        method: "tools/call",
+        params: { name: "ping" }
+      })
+    ).json();
+    expect(called.result.content[0].text).toContain("synthetic");
+    const notification = await rpc(body.access_token, {
+      jsonrpc: "2.0",
+      method: "notifications/initialized"
+    });
+    expect(notification.status).toBe(202);
+    expect((await mcpGet()).status).toBe(405);
+  });
+
+  it("refuses foreign browser origins, bad JSON and oversized bodies", async () => {
+    const clientId = await registerClient();
+    const { body } = await tokens(clientId);
+    const message = { jsonrpc: "2.0", id: 1, method: "ping" };
+    expect(
+      (
+        await rpc(body.access_token, message, {
+          origin: "https://evil.example"
+        })
+      ).status
+    ).toBe(403);
+    expect(
+      (await rpc(body.access_token, message, { origin: "https://claude.ai" }))
+        .status
+    ).toBe(200);
+    const bad = await mcpPost(
+      new Request(`${origin}/mcp`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${body.access_token}` },
+        body: "{"
+      })
+    );
+    expect(bad.status).toBe(400);
+    const big = await mcpPost(
+      new Request(`${origin}/mcp`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${body.access_token}` },
+        body: "x".repeat(70_000)
+      })
+    );
+    expect(big.status).toBe(413);
+  });
+
+  it("rate limits MCP calls per grant", async () => {
+    const clientId = await registerClient();
+    const { body } = await tokens(clientId);
+    let last = 200;
+    for (let i = 0; i < 121; i += 1)
+      last = (
+        await rpc(body.access_token, { jsonrpc: "2.0", id: 1, method: "ping" })
+      ).status;
+    expect(last).toBe(429);
+  });
+
+  it("rejects expired access tokens and expired grants", async () => {
+    const clientId = await registerClient();
+    const { body } = await tokens(clientId);
+    await prisma.oAuthToken.updateMany({
+      where: { kind: "access" },
+      data: { expiresAt: new Date(Date.now() - 1000) }
+    });
+    expect(
+      (await rpc(body.access_token, { jsonrpc: "2.0", id: 1, method: "ping" }))
+        .status
+    ).toBe(401);
+    const refreshed = await (
+      await tokenPost(
+        form(`${origin}/oauth/token`, {
+          grant_type: "refresh_token",
+          client_id: clientId,
+          refresh_token: body.refresh_token
+        })
+      )
+    ).json();
+    expect(
+      (
+        await rpc(refreshed.access_token, {
+          jsonrpc: "2.0",
+          id: 1,
+          method: "ping"
+        })
+      ).status
+    ).toBe(200);
+    await prisma.oAuthGrant.updateMany({
+      data: { expiresAt: new Date(Date.now() - 1000) }
+    });
+    expect(
+      (
+        await rpc(refreshed.access_token, {
+          jsonrpc: "2.0",
+          id: 1,
+          method: "ping"
+        })
+      ).status
+    ).toBe(401);
+  });
+
+  it("keeps OAuth access tokens out of /api/v1", async () => {
+    const clientId = await registerClient();
+    const { body } = await tokens(clientId);
+    await expect(
+      verifyApiBearer(`Bearer ${body.access_token}`, "read")
+    ).rejects.toMatchObject({ status: 401 });
+  });
+
+  it("records last use on the grant and removes data when the owner row goes", async () => {
+    const clientId = await registerClient();
+    const { body } = await tokens(clientId);
+    await rpc(body.access_token, { jsonrpc: "2.0", id: 1, method: "ping" });
+    const grant = await prisma.oAuthGrant.findFirstOrThrow();
+    expect(grant.lastUsedAt).not.toBeNull();
+    await prisma.oAuthGrant.delete({ where: { id: grant.id } });
+    expect(await prisma.oAuthToken.count()).toBe(0);
+  });
+});

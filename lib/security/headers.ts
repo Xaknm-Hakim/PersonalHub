@@ -1,4 +1,8 @@
-export function securityHeaders(nonce: string, secureProduction: boolean) {
+export function securityHeaders(
+  nonce: string,
+  secureProduction: boolean,
+  options: { formActionExtra?: readonly string[] } = {}
+) {
   const scriptSource = secureProduction
     ? `'nonce-${nonce}' 'strict-dynamic'`
     : `'nonce-${nonce}' 'strict-dynamic' 'unsafe-eval'`;
@@ -11,7 +15,7 @@ export function securityHeaders(nonce: string, secureProduction: boolean) {
     "connect-src 'self'",
     "object-src 'none'",
     "base-uri 'self'",
-    "form-action 'self'",
+    ["form-action 'self'", ...(options.formActionExtra ?? [])].join(" "),
     "frame-ancestors 'none'",
     ...(secureProduction ? ["upgrade-insecure-requests"] : [])
   ].join("; ");

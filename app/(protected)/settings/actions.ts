@@ -7,6 +7,8 @@ import {
   revokeApiToken,
   type ApiScope
 } from "@/lib/auth/api-tokens";
+import { revokeGrant } from "@/lib/remote-mcp/oauth";
+import { remoteMcpEnabled } from "@/lib/remote-mcp/config";
 import { requireOwnerAction } from "@/lib/auth/web-session";
 import { setGoogleAutomaticSync } from "@/services/integrations/google/auto-sync";
 
@@ -62,5 +64,12 @@ export async function revokeApiTokenAction(form: FormData) {
 export async function setGoogleAutomaticSyncAction(form: FormData) {
   await requireOwnerAction();
   await setGoogleAutomaticSync(String(form.get("enabled") ?? "") === "true");
+  revalidatePath("/settings");
+}
+
+export async function revokeRemoteMcpGrantAction(form: FormData) {
+  await requireOwnerAction();
+  if (!remoteMcpEnabled()) return;
+  await revokeGrant(String(form.get("id") ?? ""));
   revalidatePath("/settings");
 }
