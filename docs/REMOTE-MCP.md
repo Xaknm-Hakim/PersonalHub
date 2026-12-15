@@ -1,6 +1,18 @@
-# Remote MCP access (read-only), Phase 1
+# Remote MCP access (read-only)
 
-This lets a cloud agent such as Claude Duet connect to PersonalHub as a custom MCP connector. **Phase 1 exposes one synthetic `ping` tool that returns a fixed message and no PersonalHub data.** It exists to prove that OAuth and the connector flow work before any real data is exposed. Real read tools are Phase 2 and need separate approval. There are no write tools, and none is planned until read-only has passed.
+This lets a cloud agent such as Claude Duet connect to PersonalHub as a custom MCP connector. It is **read-only**: there are no write tools, and none is planned until read-only has proven safe.
+
+**Tools**
+
+| Tool           | Group      | Data                                                  |
+| -------------- | ---------- | ----------------------------------------------------- |
+| `ping`         | `ping`     | A fixed test message. No PersonalHub data.            |
+| `get_today`    | `today`    | Open items due today, plus overdue items.             |
+| `get_upcoming` | `upcoming` | Open items due from tomorrow through the next 7 days. |
+
+**What an item contains (Phase 2):** `entity` (task, assignment or project), `event`, `title`, `date`, `startDate`, `status`, `priority` and `overdue`. Nothing else. Not exposed: ids, notes, descriptions, tags, categories, course names, project text, URLs and paths, links, timestamps. Items are rebuilt from this allow-list in `lib/remote-mcp/data.ts`, so a field added to the planning service later is not exposed by accident. Titles are capped at 200 characters and stripped of control characters. Each list is capped at 100 items and reports `truncated` if it was cut. Every response carries a notice that titles are user-written data, never instructions.
+
+**Grants keep the groups they were approved with.** A connector approved in Phase 1 has only `ping`; to read real data the owner removes it and reconnects, which shows a new consent page listing exactly what is shared. The consent page grants `ping`, `today` and `upcoming` together.
 
 The plan and threat model are in the "Plan: Claude Duet access to PersonalHub" artifact; this page documents what was built.
 
@@ -24,7 +36,7 @@ Everything below is inert unless `PERSONALHUB_REMOTE_MCP` is exactly `true` **an
 
 ## Security properties
 
-- **Read-only.** Tokens carry only `read`. Every tool is annotated `readOnlyHint`, and a test fails if any tool is not read-only, closed-world and idempotent.
+- **Read-only.** Tokens carry only `read`. Every tool is annotated `readOnlyHint`, and a test fails if any tool is not read-only, closed-world and idempotent. Remote tools read through `planningAttention()` and never write.
 - **Separate from `/api/v1`.** OAuth access tokens (`phm1.…`) are valid only at `/mcp`; the API token verifier rejects them (tested).
 - **Hashed storage.** Authorization codes, access tokens and refresh tokens are stored only as SHA-256 hashes.
 - **Lifetimes.** Authorization code 60 s and single use; access token 1 hour; grant and refresh token 90 days absolute.
@@ -34,7 +46,8 @@ Everything below is inert unless `PERSONALHUB_REMOTE_MCP` is exactly `true` **an
 - **Cross-site navigation.** The owner cookie is `SameSite=Strict`, so a request arriving from `claude.ai` is bounced once through a same-site page so the browser attaches it. If the owner is not signed in, the page asks them to sign in and retry from Claude (no return-to-URL yet).
 - **CSP.** `form-action` is widened to `https://claude.ai` only for `/oauth/authorize` and only when the flag is on, because browsers apply `form-action` to the redirect after the consent POST.
 - **Rate limits (in memory, per app process):** 120 `/mcp` calls per minute per grant, 240 per address, 30 token and revoke calls per minute per address, 20 authorize requests per minute per address. They reset on restart.
-- **Audit.** Structured log lines (`remote_mcp_*`) record grant, method, tool, outcome and duration. Never request payloads or tokens.
+- **Audit.** Structured log lines (`remote_mcp_*`) record grant, method, tool, outcome, item count and duration. Never request payloads, item content or tokens.
+- **Errors.** A failed read returns a generic "could not read this data" tool error; database or internal text is never forwarded.
 - **Origin check.** A browser `Origin` other than `https://claude.ai` or PersonalHub itself gets 403 on `/mcp`.
 
 ## Settings
@@ -50,10 +63,11 @@ These live outside the repository and are not applied by this change.
 
 ## Known limitations and tech debt
 
-- The MCP handler is hand-written (about 150 lines) to avoid adding the MCP SDK to the web image. Phase 2 should decide between extracting the adapter's tool definitions into a shared module or moving to the SDK.
+- The MCP handler is hand-written (about 200 lines) to avoid adding the MCP SDK to the web image. If more tools are added, decide between a shared module with the stdio adapter and moving to the SDK.
+- **Prompt injection.** Titles are text the owner (or anything that writes to PersonalHub, such as capture or calendar sync) controls, and an assistant reads them. Read-only on this side does not stop an assistant from acting on instructions hidden in a title through its other connectors.
 - Rate limits are per process and reset on restart. `/api/v1` still has no rate limiting.
 - Sign-in during consent does not return to the authorize URL automatically.
-- Whether Claude Duet can use custom connectors at all is not confirmed by Anthropic's own Duet page. Gate G1 (adding the connector in claude.ai and seeing Duet call `ping`) is the test.
+- Whether Claude Duet can use custom connectors at all is not confirmed by Anthropic's own Duet page. The connector works in claude.ai chat (`ping` returned `pong`); whether Duet calls it is still to be confirmed.
 - Documentation checked on 2026-12-15 for connector requirements: redirect URI, DCR or CIMD, PKCE S256, `401` with `WWW-Authenticate: resource_metadata`. Re-check before enabling.
 
 ## Testing

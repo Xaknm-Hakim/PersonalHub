@@ -11,7 +11,11 @@ export const escapeHtml = (value: string) =>
   value.replace(/[&<>"']/g, (char) => entities[char]);
 
 const groupDescriptions: Record<string, string> = {
-  ping: "A synthetic test tool. It returns a fixed message and no PersonalHub data."
+  ping: "A test tool that returns a fixed message and no PersonalHub data.",
+  today:
+    "What is due today, and what is overdue: for each open task, assignment deadline or project target date, its title, date, status and priority.",
+  upcoming:
+    "What is due from tomorrow through the next 7 days: the same fields."
 };
 
 const page = (title: string, body: string, head = "") => `<!doctype html>
@@ -60,9 +64,9 @@ export function consentPage(clientName: string, fields: ConsentFields) {
   return page(
     "Connect to PersonalHub",
     `<h1>Connect “${escapeHtml(clientName)}” to PersonalHub?</h1>
-<p>This connector will get <strong>read-only</strong> access:</p>
+<p>This connector will get <strong>read-only</strong> access to:</p>
 <ul>${items}</ul>
-<p class="muted">It cannot create, change or delete anything. You can revoke it at any time in Settings. Access ends automatically after 90 days.</p>
+<p class="muted">It will not see notes, descriptions, tags, links or anything else. Titles are shared, so the assistant reads them. It cannot create, change or delete anything. You can revoke it at any time in Settings. Access ends automatically after 90 days.</p>
 <form method="post" action="/oauth/authorize">${hidden}
 <div class="row">
 <button class="primary" type="submit" name="decision" value="approve">Allow read-only access</button>
