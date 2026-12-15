@@ -2,6 +2,21 @@
 
 All notable changes to PersonalHub are recorded here. Versions follow the product release number; `package.json` carries the same value.
 
+## [5.0.0] - 2026-12-15
+
+The Workbench release. The Workbench is behind the `PERSONALHUB_WORKBENCH` flag, which is off by default. With the flag off, v4.0 behaviour is unchanged.
+
+### Added
+
+- Workbench shell, Today, Inbox, Planning Desk, Timeline, command palette and global capture, behind the flag.
+- Production compose sets `PERSONALHUB_WORKBENCH` from the Ansible variable `personalhub_workbench_enabled`, which defaults to `false`.
+
+### Changed
+
+- The Settings / About version label reads from `lib/version.ts`.
+
+No migrations in v5.0.0.
+
 ## [4.0.0] - 2026-12-06 (release candidate)
 
 Release candidate. It remains identified as a release candidate until production deployment succeeds.
