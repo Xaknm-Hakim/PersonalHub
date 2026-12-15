@@ -6,7 +6,9 @@ import { logEvent } from "@/lib/logging";
 import {
   remoteMcpContext,
   remoteMcpLimits,
-  toolGroups
+  readGroups,
+  remoteMcpWriteEnabled,
+  writeGroups
 } from "@/lib/remote-mcp/config";
 import {
   bouncePage,
@@ -154,7 +156,9 @@ export async function GET(request: Request) {
     reject("get", "no_owner_session");
     return html(signInPage(), 401);
   }
-  return html(consentPage(validated.clientName, validated.fields));
+  return html(
+    consentPage(validated.clientName, validated.fields, remoteMcpWriteEnabled())
+  );
 }
 
 export async function POST(request: Request) {
@@ -199,9 +203,18 @@ export async function POST(request: Request) {
   const form = new URLSearchParams(text);
   const validated = await validate(form, urls, "post");
   if (!validated.ok) return validated.page;
-  if (form.get("decision") !== "approve" && form.get("decision") !== "deny")
+  const decision = form.get("decision");
+  if (
+    decision !== "approve" &&
+    decision !== "approve_write" &&
+    decision !== "deny"
+  )
     reject("post", "decision_missing");
-  if (form.get("decision") !== "approve") {
+  if (decision === "approve_write" && !remoteMcpWriteEnabled()) {
+    reject("post", "write_not_enabled");
+    return validated.reject("access_denied", "Write access is not enabled.");
+  }
+  if (decision !== "approve" && decision !== "approve_write") {
     logEvent("info", "remote_mcp_consent_denied", {
       clientId: validated.fields.client_id
     });
@@ -212,11 +225,12 @@ export async function POST(request: Request) {
     ownerId: session.ownerId,
     redirectUri: validated.fields.redirect_uri,
     codeChallenge: validated.fields.code_challenge,
-    groups: [...toolGroups],
+    groups: [...(decision === "approve_write" ? writeGroups : readGroups)],
     resource: validated.fields.resource
   });
   logEvent("info", "remote_mcp_consent_approved", {
-    clientId: validated.fields.client_id
+    clientId: validated.fields.client_id,
+    write: decision === "approve_write"
   });
   const target = new URL(validated.fields.redirect_uri);
   target.searchParams.set("code", code);

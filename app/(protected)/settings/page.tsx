@@ -7,9 +7,17 @@ import { ApiTokenForm } from "./api-token-form";
 import {
   revokeApiTokenAction,
   revokeRemoteMcpGrantAction,
+  revokeAllRemoteMcpGrantsAction,
+  setRemoteMcpControlAction,
+  undoAgentWriteAction,
   setGoogleAutomaticSyncAction
 } from "./actions";
-import { remoteMcpEnabled } from "@/lib/remote-mcp/config";
+import {
+  remoteMcpEnabled,
+  remoteMcpWriteEnabled
+} from "@/lib/remote-mcp/config";
+import { readControl } from "@/lib/remote-mcp/control";
+import { prisma } from "@/lib/prisma";
 import { listRemoteMcpGrants } from "@/lib/remote-mcp/oauth";
 import { googleIntegrationStatus } from "@/services/integrations/google/service";
 import { googleAutomaticSyncBacklog } from "@/services/integrations/google/auto-sync";
@@ -111,7 +119,12 @@ function googleMessage(params: {
 export default async function SettingsPage({
   searchParams
 }: {
-  searchParams: Promise<{ google?: string; stage?: string; reason?: string }>;
+  searchParams: Promise<{
+    google?: string;
+    stage?: string;
+    reason?: string;
+    undo?: string;
+  }>;
 }) {
   const [tokens, google, params, backlog] = await Promise.all([
     listApiTokens(),
@@ -121,6 +134,14 @@ export default async function SettingsPage({
   ]);
   const remoteMcpOn = remoteMcpEnabled();
   const remoteGrants = remoteMcpOn ? await listRemoteMcpGrants() : [];
+  const remoteControl = remoteMcpOn ? await readControl() : null;
+  const writeOn = remoteMcpWriteEnabled();
+  const agentWrites = remoteMcpOn
+    ? await prisma.agentWrite.findMany({
+        orderBy: { createdAt: "desc" },
+        take: 25
+      })
+    : [];
   const googleConnected = google?.status === "connected";
   const googleConfigured = googleIntegrationIsConfigured();
   const statusMessage = googleMessage(params);
@@ -280,9 +301,75 @@ export default async function SettingsPage({
         {remoteMcpOn ? (
           <Card data-testid="remote-mcp-grants">
             <CardHeader>
-              <CardTitle>Remote connector access (read-only)</CardTitle>
+              <CardTitle>Remote connector access</CardTitle>
             </CardHeader>
             <CardContent className="space-y-3">
+              {remoteControl ? (
+                <div
+                  className="space-y-2 rounded-md border p-3 text-sm"
+                  data-testid="remote-mcp-kill-switch"
+                >
+                  <p className="font-medium">Kill switch</p>
+                  <p className="text-muted-foreground">
+                    Takes effect on the connector&apos;s next request. No
+                    restart needed.
+                    {writeOn
+                      ? ""
+                      : " Write access is switched off on the server, so connectors are read-only."}
+                  </p>
+                  {params.undo ? (
+                    <p className="text-destructive" role="alert">
+                      Undo refused: {params.undo}
+                    </p>
+                  ) : null}
+                  <div className="flex flex-wrap gap-2">
+                    <form action={setRemoteMcpControlAction}>
+                      <input type="hidden" name="which" value="access" />
+                      <input
+                        type="hidden"
+                        name="paused"
+                        value={remoteControl.accessPaused ? "false" : "true"}
+                      />
+                      <Button
+                        size="sm"
+                        variant={
+                          remoteControl.accessPaused ? "default" : "destructive"
+                        }
+                      >
+                        {remoteControl.accessPaused
+                          ? "Resume all remote access"
+                          : "Pause all remote access"}
+                      </Button>
+                    </form>
+                    <form action={setRemoteMcpControlAction}>
+                      <input type="hidden" name="which" value="writes" />
+                      <input
+                        type="hidden"
+                        name="paused"
+                        value={remoteControl.writesPaused ? "false" : "true"}
+                      />
+                      <Button size="sm" variant="outline">
+                        {remoteControl.writesPaused
+                          ? "Resume writes"
+                          : "Pause writes only"}
+                      </Button>
+                    </form>
+                    <form action={revokeAllRemoteMcpGrantsAction}>
+                      <Button size="sm" variant="destructive">
+                        Revoke every connector
+                      </Button>
+                    </form>
+                  </div>
+                  <p className="text-muted-foreground">
+                    Status:{" "}
+                    {remoteControl.accessPaused
+                      ? "all remote access paused"
+                      : remoteControl.writesPaused
+                        ? "writes paused, reads allowed"
+                        : "active"}
+                  </p>
+                </div>
+              ) : null}
               {remoteGrants.length ? (
                 remoteGrants.map((grant) => (
                   <div key={grant.id} className="rounded-md border p-3 text-sm">
@@ -319,6 +406,58 @@ export default async function SettingsPage({
                   No connectors have been allowed.
                 </p>
               )}
+              <div className="space-y-2" data-testid="agent-activity">
+                <p className="text-sm font-medium">Agent activity</p>
+                {agentWrites.length ? (
+                  agentWrites.map((write) => (
+                    <div
+                      key={write.id}
+                      className="flex items-start justify-between gap-3 rounded-md border p-3 text-sm"
+                    >
+                      <div>
+                        <p>
+                          {write.operation} {write.entity}{" "}
+                          <span className="text-muted-foreground">
+                            “
+                            {String(
+                              (
+                                (write.after ?? write.before) as {
+                                  title?: unknown;
+                                  name?: unknown;
+                                } | null
+                              )?.title ??
+                                (
+                                  (write.after ?? write.before) as {
+                                    name?: unknown;
+                                  } | null
+                                )?.name ??
+                                write.entityId
+                            ).slice(0, 80)}
+                            ”
+                          </span>
+                        </p>
+                        <p className="text-muted-foreground">
+                          {write.clientName} ·{" "}
+                          {formatTimestamp(write.createdAt)}
+                          {write.undoneAt ? " · undone" : ""}
+                        </p>
+                      </div>
+                      {!write.undoneAt ? (
+                        <form action={undoAgentWriteAction}>
+                          <input type="hidden" name="id" value={write.id} />
+                          <Button size="sm" variant="outline">
+                            Undo
+                          </Button>
+                        </form>
+                      ) : null}
+                    </div>
+                  ))
+                ) : (
+                  <p className="text-sm text-muted-foreground">
+                    No changes made by connectors.
+                  </p>
+                )}
+              </div>
             </CardContent>
           </Card>
         ) : null}

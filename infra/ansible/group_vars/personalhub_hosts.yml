@@ -22,6 +22,9 @@ personalhub_workbench_enabled: false
 # Remote MCP connector (OAuth + /mcp, read-only). Off until the owner enables it
 # after reviewing docs/REMOTE-MCP.md.
 personalhub_remote_mcp_enabled: false
+# Lets remote connectors be approved with write access (create, change, delete).
+# Needs personalhub_remote_mcp_enabled. Owner kill switch lives in Settings.
+personalhub_remote_mcp_write_enabled: false
 personalhub_aws_cli_version: 2.36.0
 personalhub_aws_cli_sha256: bd8d3f33ffe615fa208cc828bc915d6a944f25bfbb3f777510a43336aa876a3b
 

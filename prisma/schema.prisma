@@ -249,3 +249,28 @@ model OAuthToken {
   @@index([grantId])
   @@index([expiresAt])
 }
+
+// Remote MCP Phase 3: owner kill switch (one row, id "control") and the journal
+// of every change a remote agent makes.
+model RemoteMcpControl {
+  id           String   @id
+  accessPaused Boolean  @default(false)
+  writesPaused Boolean  @default(false)
+  updatedAt    DateTime @updatedAt
+}
+
+model AgentWrite {
+  id         String    @id @default(cuid())
+  grantId    String
+  clientName String
+  tool       String
+  entity     String
+  entityId   String
+  operation  String
+  before     Json?
+  after      Json?
+  createdAt  DateTime  @default(now())
+  undoneAt   DateTime?
+
+  @@index([createdAt])
+}
