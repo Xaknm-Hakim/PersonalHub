@@ -313,7 +313,9 @@ if (baseURL) {
       const base = await motionBaseMs(page);
       assert.ok(base > 0 && base <= 90, `expected 1–90 ms, got ${base}`);
       const travel = await page.evaluate(() =>
-        getComputedStyle(document.documentElement).getPropertyValue("--wb-travel").trim()
+        getComputedStyle(document.documentElement)
+          .getPropertyValue("--wb-travel")
+          .trim()
       );
       assert.equal(travel, "0");
       await context.close();
@@ -2237,9 +2239,11 @@ if (baseURL) {
       await page.keyboard.press("Enter");
       await captureDialog(page).waitFor({ state: "visible" });
       assert.equal(new URL(page.url()).pathname, "/notes");
-      assert.equal(
-        await page.evaluate(() => document.activeElement?.id),
-        "capture-title-input"
+      // Focus moves to the title field in the next animation frame. Wait for it.
+      await page.waitForFunction(
+        () => document.activeElement?.id === "capture-title-input",
+        undefined,
+        { timeout: 5000 }
       );
       await page.keyboard.press("Escape");
       // Focus returns to the opener after the close completes, which can be a frame later.
@@ -2523,7 +2527,10 @@ if (baseURL) {
       const duration = await captureDialog(page).evaluate((d) =>
         parseFloat(getComputedStyle(d).animationDuration)
       );
-      assert.ok(duration > 0 && duration <= 0.09, `expected <= 90 ms, got ${duration}s`);
+      assert.ok(
+        duration > 0 && duration <= 0.09,
+        `expected <= 90 ms, got ${duration}s`
+      );
       await context.close();
     }
   );
