@@ -1,4 +1,5 @@
 import { PageHeader } from "@/components/page-header";
+import { appVersion } from "@/lib/version";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { listApiTokens } from "@/lib/auth/api-tokens";
@@ -117,7 +118,10 @@ export default async function SettingsPage({
   const statusMessage = googleMessage(params);
   return (
     <>
-      <PageHeader title="Settings / About" description="PersonalHub 4.0.0" />
+      <PageHeader
+        title="Settings / About"
+        description={`PersonalHub ${appVersion}`}
+      />
       <div className="grid gap-6 xl:grid-cols-2">
         <Card>
           <CardHeader>

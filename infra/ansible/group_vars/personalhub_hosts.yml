@@ -17,6 +17,8 @@ personalhub_cloudflared_image: cloudflare/cloudflared:2026.9.3@sha256:072c067d25
 personalhub_database_name: personalhub
 personalhub_database_user: personalhub
 personalhub_time_zone: Asia/Kuala_Lumpur
+# Workbench feature flag for the v5.0 release. Off until the owner enables it.
+personalhub_workbench_enabled: false
 personalhub_aws_cli_version: 2.36.0
 personalhub_aws_cli_sha256: bd8d3f33ffe615fa208cc828bc915d6a944f25bfbb3f777510a43336aa876a3b
 
