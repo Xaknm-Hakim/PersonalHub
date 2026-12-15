@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   allowedRedirectUris,
+  toolGroups,
   publicOrigin,
   remoteMcpContext,
   remoteMcpEnabled
@@ -12,6 +13,8 @@ import {
   supportedProtocolVersions,
   type ToolCallRecord
 } from "@/lib/remote-mcp/protocol";
+import { toRemoteItem } from "@/lib/remote-mcp/data";
+import type { RemoteData } from "@/lib/remote-mcp/data";
 import { rateLimit, resetRateLimits } from "@/lib/remote-mcp/rate-limit";
 import { consentPage, escapeHtml } from "@/lib/remote-mcp/consent";
 import { securityHeaders } from "@/lib/security/headers";
@@ -71,6 +74,11 @@ describe("PKCE and client names", () => {
   });
 });
 
+const fakeData: RemoteData = {
+  today: async () => ({ payload: { today: ["t"], overdue: [] }, count: 1 }),
+  upcoming: async () => ({ payload: { upcoming: [] }, count: 0 })
+};
+
 describe("remote MCP tools", () => {
   it("are all read-only, closed-world and idempotent", () => {
     expect(remoteTools.length).toBeGreaterThan(0);
@@ -83,9 +91,65 @@ describe("remote MCP tools", () => {
       });
   });
 
-  it("phase 1 exposes only the synthetic ping tool", () => {
-    expect(remoteTools.map((tool) => tool.name)).toEqual(["ping"]);
-    expect(remoteTools[0].run()).toMatch(/no PersonalHub data/);
+  it("phase 2 exposes ping, get_today and get_upcoming and nothing else", () => {
+    expect(remoteTools.map((tool) => tool.name)).toEqual([
+      "ping",
+      "get_today",
+      "get_upcoming"
+    ]);
+    for (const tool of remoteTools)
+      expect(tool.inputSchema.properties).toEqual({});
+  });
+
+  it("maps every tool to a group a grant can carry", () => {
+    for (const tool of remoteTools) expect(toolGroups).toContain(tool.group);
+  });
+
+  it("ping returns no PersonalHub data", async () => {
+    const ping = remoteTools.find((tool) => tool.name === "ping")!;
+    expect((await ping.run(fakeData)).text).toMatch(/no PersonalHub data/);
+  });
+});
+
+describe("remote data allow-list", () => {
+  const planning = {
+    id: "secret-id",
+    entity: "task" as const,
+    event: "due" as const,
+    title: "Pay rent\u0000\nnow ",
+    date: "2026-12-16",
+    startDate: null,
+    status: "todo",
+    priority: "high",
+    group: "Tasks" as const,
+    href: "/tasks?edit=secret-id",
+    closed: false,
+    overdue: true,
+    category: "PPD"
+  };
+
+  it("exposes only entity, event, title, dates, status, priority and overdue", () => {
+    const item = toRemoteItem(planning);
+    expect(Object.keys(item).sort()).toEqual(
+      [
+        "date",
+        "entity",
+        "event",
+        "overdue",
+        "priority",
+        "startDate",
+        "status",
+        "title"
+      ].sort()
+    );
+    expect(JSON.stringify(item)).not.toMatch(/secret-id|PPD|href|Tasks/);
+  });
+
+  it("cleans and caps titles", () => {
+    expect(toRemoteItem(planning).title).toBe("Pay rent  now");
+    expect(
+      toRemoteItem({ ...planning, title: "x".repeat(500) }).title
+    ).toHaveLength(200);
   });
 });
 
@@ -93,28 +157,30 @@ describe("MCP protocol handler", () => {
   const records: ToolCallRecord[] = [];
   const record = (entry: ToolCallRecord) => records.push(entry);
   beforeEach(() => records.splice(0));
+  const handle = (
+    message: Parameters<typeof handleMessage>[0],
+    groups: string[]
+  ) => handleMessage(message, groups, record, fakeData);
 
-  it("negotiates the protocol version", () => {
-    const known = handleMessage(
+  it("negotiates the protocol version", async () => {
+    const known = await handle(
       {
         jsonrpc: "2.0",
         id: 1,
         method: "initialize",
         params: { protocolVersion: "2025-06-18" }
       },
-      ["ping"],
-      record
+      ["ping"]
     );
     expect(known?.result).toMatchObject({ protocolVersion: "2025-06-18" });
-    const unknown = handleMessage(
+    const unknown = await handle(
       {
         jsonrpc: "2.0",
         id: 2,
         method: "initialize",
         params: { protocolVersion: "1999-01-01" }
       },
-      ["ping"],
-      record
+      ["ping"]
     );
     expect(unknown?.result).toMatchObject({
       protocolVersion: supportedProtocolVersions[0],
@@ -122,68 +188,97 @@ describe("MCP protocol handler", () => {
     });
   });
 
-  it("lists only tools in the grant's groups, without internals", () => {
-    const listed = handleMessage(
-      { jsonrpc: "2.0", id: 3, method: "tools/list" },
-      ["ping"],
-      record
-    );
-    const tools = (listed?.result as { tools: Record<string, unknown>[] })
-      .tools;
-    expect(tools.map((tool) => tool.name)).toEqual(["ping"]);
-    expect(tools[0]).not.toHaveProperty("run");
-    expect(tools[0]).not.toHaveProperty("group");
-    const none = handleMessage(
-      { jsonrpc: "2.0", id: 4, method: "tools/list" },
-      [],
-      record
-    );
-    expect((none?.result as { tools: unknown[] }).tools).toEqual([]);
+  it("lists only tools in the grant's groups, without internals", async () => {
+    const list = async (groups: string[]) =>
+      (
+        (await handle({ jsonrpc: "2.0", id: 3, method: "tools/list" }, groups))
+          ?.result as { tools: Record<string, unknown>[] }
+      ).tools;
+    expect((await list(["ping"])).map((tool) => tool.name)).toEqual(["ping"]);
+    expect(
+      (await list(["ping", "today", "upcoming"])).map((tool) => tool.name)
+    ).toEqual(["ping", "get_today", "get_upcoming"]);
+    expect((await list(["today"])).map((tool) => tool.name)).toEqual([
+      "get_today"
+    ]);
+    expect(await list([])).toEqual([]);
+    const [tool] = await list(["ping"]);
+    expect(tool).not.toHaveProperty("run");
+    expect(tool).not.toHaveProperty("group");
   });
 
-  it("calls ping, and refuses unknown tools and tools outside the grant", () => {
+  it("calls tools only inside the grant, and refuses everything else", async () => {
     const call = (name: string, groups: string[]) =>
-      handleMessage(
+      handle(
         {
           jsonrpc: "2.0",
           id: 5,
           method: "tools/call",
           params: { name, arguments: {} }
         },
-        groups,
-        record
+        groups
       );
-    expect(call("ping", ["ping"])?.result).toMatchObject({
+    expect((await call("ping", ["ping"]))?.result).toMatchObject({
       content: [{ type: "text" }]
     });
-    expect(call("ping", [])?.error?.code).toBe(-32602);
-    expect(call("delete_everything", ["ping"])?.error?.code).toBe(-32602);
+    expect((await call("ping", []))?.error?.code).toBe(-32602);
+    expect((await call("delete_everything", ["ping"]))?.error?.code).toBe(
+      -32602
+    );
+    // A grant approved in Phase 1 (ping only) cannot read real data.
+    expect((await call("get_today", ["ping"]))?.error?.code).toBe(-32602);
+    expect((await call("get_upcoming", ["today"]))?.error?.code).toBe(-32602);
+    const today = await call("get_today", ["today"]);
+    expect(today?.result).toMatchObject({
+      content: [{ type: "text", text: expect.stringContaining("overdue") }]
+    });
+    expect(records.find((entry) => entry.tool === "get_today")).toMatchObject({
+      ok: true,
+      items: 1
+    });
   });
 
-  it("treats a message without an id as a notification", () => {
+  it("hides internal errors from the client", async () => {
+    const broken: RemoteData = {
+      ...fakeData,
+      today: async () => {
+        throw new Error("connection to db-host:5432 refused");
+      }
+    };
+    const response = await handleMessage(
+      {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: "get_today" }
+      },
+      ["today"],
+      record,
+      broken
+    );
+    const text = JSON.stringify(response);
+    expect(text).toContain("could not read");
+    expect(text).not.toMatch(/db-host|5432|refused/);
+    expect(records.at(-1)).toMatchObject({ tool: "get_today", ok: false });
+  });
+
+  it("treats a message without an id as a notification", async () => {
     expect(
-      handleMessage(
-        { jsonrpc: "2.0", method: "notifications/initialized" },
-        [],
-        record
-      )
+      await handle({ jsonrpc: "2.0", method: "notifications/initialized" }, [])
     ).toBeNull();
   });
 
-  it("rejects malformed messages and unknown methods", () => {
+  it("rejects malformed messages and unknown methods", async () => {
+    expect((await handle({ id: 1, method: "ping" }, []))?.error?.code).toBe(
+      -32600
+    );
     expect(
-      handleMessage({ id: 1, method: "ping" }, [], record)?.error?.code
+      (await handle({ jsonrpc: "2.0", id: {}, method: "ping" }, []))?.error
+        ?.code
     ).toBe(-32600);
     expect(
-      handleMessage({ jsonrpc: "2.0", id: {}, method: "ping" }, [], record)
+      (await handle({ jsonrpc: "2.0", id: 1, method: "resources/list" }, []))
         ?.error?.code
-    ).toBe(-32600);
-    expect(
-      handleMessage(
-        { jsonrpc: "2.0", id: 1, method: "resources/list" },
-        [],
-        record
-      )?.error?.code
     ).toBe(-32601);
   });
 });

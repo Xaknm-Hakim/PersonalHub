@@ -1,5 +1,5 @@
 /**
- * Remote MCP access (Phase 1). Everything under /mcp, /oauth/* and the OAuth
+ * Remote MCP access (Phases 1 and 2). Everything under /mcp, /oauth/* and the OAuth
  * discovery documents is inert unless PERSONALHUB_REMOTE_MCP is exactly "true".
  * The flag is read from the server environment only and grants no authority.
  */
@@ -20,8 +20,13 @@ export const allowedRedirectUris: readonly string[] = [
   "https://claude.ai/api/mcp/auth_callback"
 ];
 
-/** Data groups a grant may carry. Phase 1 has only the synthetic probe. */
-export const toolGroups = ["ping"] as const;
+/**
+ * Data groups a grant may carry. "ping" is the synthetic probe. "today" and
+ * "upcoming" are the only groups that read real data (Phase 2). A grant keeps
+ * the groups it was approved with, so connectors approved before a group
+ * existed never gain it without a new consent.
+ */
+export const toolGroups = ["ping", "today", "upcoming"] as const;
 export type ToolGroup = (typeof toolGroups)[number];
 
 const minute = 60 * 1000;

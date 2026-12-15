@@ -11,6 +11,7 @@ All notable changes to PersonalHub are recorded here. Versions follow the produc
 
 ### Added
 
+- Remote MCP, Phase 2: real read-only tools `get_today` and `get_upcoming` (title, date, status, priority and overdue only; no ids, notes, descriptions or tags), with an allow-list, 100-item caps, an untrusted-data notice and item counts in the audit log. Existing connectors keep only `ping` until reconnected; the consent page lists exactly what is shared.
 - Remote MCP access, Phase 1, behind `PERSONALHUB_REMOTE_MCP` (default off; Ansible variable `personalhub_remote_mcp_enabled`). An OAuth 2.1 server (dynamic client registration limited to Claude's callback URL, PKCE S256, rotating refresh tokens) and a stateless `/mcp` endpoint with one synthetic `ping` tool and no PersonalHub data. Settings lists and revokes grants. See `docs/REMOTE-MCP.md`.
 
 ### Database

@@ -3,7 +3,11 @@ import { optionalOwnerSession } from "@/lib/auth/web-session";
 import { assertSameOrigin } from "@/lib/security/origin";
 import { loginThrottleKeyFor } from "@/lib/security/client-ip";
 import { logEvent } from "@/lib/logging";
-import { remoteMcpContext, remoteMcpLimits } from "@/lib/remote-mcp/config";
+import {
+  remoteMcpContext,
+  remoteMcpLimits,
+  toolGroups
+} from "@/lib/remote-mcp/config";
 import {
   bouncePage,
   consentPage,
@@ -208,7 +212,7 @@ export async function POST(request: Request) {
     ownerId: session.ownerId,
     redirectUri: validated.fields.redirect_uri,
     codeChallenge: validated.fields.code_challenge,
-    groups: ["ping"],
+    groups: [...toolGroups],
     resource: validated.fields.resource
   });
   logEvent("info", "remote_mcp_consent_approved", {

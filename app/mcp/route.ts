@@ -95,17 +95,20 @@ export async function POST(request: Request) {
   const messages = Array.isArray(body) ? body : [body];
   if (!messages.length || messages.length > 10)
     return rpcError(400, -32600, "Invalid request.");
-  const responses = messages
-    .map((message) =>
-      handleMessage(message as RpcMessage, access.groups, record)
+  const responses = (
+    await Promise.all(
+      messages.map((message) =>
+        handleMessage(message as RpcMessage, access.groups, record)
+      )
     )
-    .filter((response) => response !== null);
+  ).filter((response) => response !== null);
   for (const entry of records)
     logEvent("info", "remote_mcp_request", {
       grantId: access.grantId,
       method: entry.method,
       tool: entry.tool,
       ok: entry.ok,
+      items: entry.items,
       durationMs: Date.now() - started
     });
   if (!responses.length)
