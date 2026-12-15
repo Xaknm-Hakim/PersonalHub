@@ -193,16 +193,26 @@ export async function createEntity(
   // Calendar ownership: the agent writes its own calendar event, so PersonalHub's
   // Google sync must not project items it creates. Items the owner creates in the
   // app keep the default and sync as before.
-  if (entity === "task")
-    await prisma.task.update({
-      where: { id: row.id },
-      data: { calendarProjectionSkipped: true }
-    });
-  if (entity === "assignment")
-    await prisma.assignment.update({
-      where: { id: row.id },
-      data: { calendarProjectionSkipped: true }
-    });
+  if (entity === "task" || entity === "assignment") {
+    if (entity === "task")
+      await prisma.task.update({
+        where: { id: row.id },
+        data: { calendarProjectionSkipped: true }
+      });
+    else
+      await prisma.assignment.update({
+        where: { id: row.id },
+        data: { calendarProjectionSkipped: true }
+      });
+    // The flag is not in the sync trigger's column list, so record the change
+    // explicitly. Without it, a sync run between the insert and this update
+    // could project the item and never remove it.
+    await prisma.$executeRaw`
+      INSERT INTO "CalendarSyncChange" ("entityType", "entityId", "revision", "changedAt")
+      VALUES (${entity}, ${row.id}, nextval(pg_get_serial_sequence('"CalendarSyncChange"', 'revision')), CURRENT_TIMESTAMP AT TIME ZONE 'UTC')
+      ON CONFLICT ("entityType", "entityId") DO UPDATE
+      SET "revision" = EXCLUDED."revision", "changedAt" = EXCLUDED."changedAt"`;
+  }
   const after = await loadSnapshot(entity, row.id);
   await journal(actor, "create", entity, row.id, "create", null, after);
   return after;
