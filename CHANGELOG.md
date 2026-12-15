@@ -6,6 +6,7 @@ All notable changes to PersonalHub are recorded here. Versions follow the produc
 
 ### Fixed
 
+- Remote MCP consent form now includes `response_type` and `code_challenge_method` as hidden fields. The POST re-validates both, so every real approval was rejected with `reason=response_type`. Tests now submit exactly the fields the rendered form contains.
 - Remote MCP consent could never be approved: the consent page sent `Referrer-Policy: no-referrer`, which makes browsers send `Origin: null` on its own form POST, so the same-origin check refused it. The header is removed, and every consent rejection now logs a reason (`remote_mcp_consent_rejected`) with no secrets.
 
 ### Added

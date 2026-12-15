@@ -114,7 +114,9 @@ async function validate(
     fields: {
       client_id: client.id,
       redirect_uri: redirectUri,
+      response_type: "code",
       code_challenge: challenge,
+      code_challenge_method: "S256",
       state,
       resource
     },
