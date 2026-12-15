@@ -11,7 +11,7 @@ TEMPLATE = (
 )
 
 
-def render_compose(workbench_enabled: bool = False) -> dict:
+def render_compose(workbench_enabled: bool = False, remote_mcp_enabled: bool = False) -> dict:
     rendered = Environment(undefined=StrictUndefined).from_string(
         TEMPLATE.read_text(encoding="utf-8")
     ).render(
@@ -21,6 +21,7 @@ def render_compose(workbench_enabled: bool = False) -> dict:
         personalhub_time_zone="Asia/Kuala_Lumpur",
         personalhub_cloudflared_image="cloudflared:test",
         personalhub_workbench_enabled=workbench_enabled,
+        personalhub_remote_mcp_enabled=remote_mcp_enabled,
     )
     document = yaml.safe_load(rendered)
     if not isinstance(document, dict):
@@ -34,6 +35,20 @@ class WorkbenchFlagTests(unittest.TestCase):
         on = render_compose(workbench_enabled=True)["services"]["app"]["environment"]
         self.assertEqual(off["PERSONALHUB_WORKBENCH"], "false")
         self.assertEqual(on["PERSONALHUB_WORKBENCH"], "true")
+
+
+class RemoteMcpFlagTests(unittest.TestCase):
+    def test_remote_mcp_flag_defaults_off_and_follows_the_variable(self) -> None:
+        off = render_compose()["services"]["app"]["environment"]
+        on = render_compose(remote_mcp_enabled=True)["services"]["app"]["environment"]
+        self.assertEqual(off["PERSONALHUB_REMOTE_MCP"], "false")
+        self.assertEqual(on["PERSONALHUB_REMOTE_MCP"], "true")
+
+    def test_remote_mcp_adds_no_published_ports(self) -> None:
+        for enabled in (False, True):
+            services = render_compose(remote_mcp_enabled=enabled)["services"]
+            for name, service in services.items():
+                self.assertNotIn("ports", service, name)
 
 
 class ProductionComposeTopologyTests(unittest.TestCase):

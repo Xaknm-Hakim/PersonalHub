@@ -2,6 +2,16 @@
 
 All notable changes to PersonalHub are recorded here. Versions follow the product release number; `package.json` carries the same value.
 
+## [Unreleased]
+
+### Added
+
+- Remote MCP access, Phase 1, behind `PERSONALHUB_REMOTE_MCP` (default off; Ansible variable `personalhub_remote_mcp_enabled`). An OAuth 2.1 server (dynamic client registration limited to Claude's callback URL, PKCE S256, rotating refresh tokens) and a stateless `/mcp` endpoint with one synthetic `ping` tool and no PersonalHub data. Settings lists and revokes grants. See `docs/REMOTE-MCP.md`.
+
+### Database
+
+- Migration `20261215120000_remote_mcp_oauth` adds four tables (`OAuthClient`, `OAuthGrant`, `OAuthAuthCode`, `OAuthToken`). Additive only; nothing existing changes.
+
 ## [5.0.1] - 2026-12-15
 
 Motion fix for the Workbench. Motion only, with no layout or feature changes.

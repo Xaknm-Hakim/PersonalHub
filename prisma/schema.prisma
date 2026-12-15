@@ -15,6 +15,7 @@ model Owner {
   updatedAt    DateTime @updatedAt
   sessions     Session[]
   apiTokens    ApiToken[]
+  oauthGrants  OAuthGrant[]
 }
 
 model Session {
@@ -187,4 +188,64 @@ model ExternalResource {
   @@unique([provider, localEntityType, localEntityId])
   @@unique([integrationId, externalResourceId])
   @@index([integrationId])
+}
+
+// Remote MCP access (Phase 1). OAuth state for read-only connectors such as
+// Claude Duet. Everything here is inert unless PERSONALHUB_REMOTE_MCP=true.
+// Secrets (authorization codes, access and refresh tokens) are stored only as
+// SHA-256 hashes. OAuth access tokens are valid only at /mcp, never /api/v1.
+model OAuthClient {
+  id           String @id
+  name         String
+  redirectUris String[]
+  createdAt    DateTime @default(now())
+  grants       OAuthGrant[]
+
+  @@index([createdAt])
+}
+
+model OAuthGrant {
+  id         String @id @default(cuid())
+  clientId   String
+  ownerId    String
+  groups     String[]
+  expiresAt  DateTime
+  revokedAt  DateTime?
+  lastUsedAt DateTime?
+  createdAt  DateTime @default(now())
+  client     OAuthClient @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  owner      Owner @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  tokens     OAuthToken[]
+
+  @@index([ownerId, revokedAt])
+}
+
+model OAuthAuthCode {
+  codeHash      String @id
+  clientId      String
+  ownerId       String
+  redirectUri   String
+  codeChallenge String
+  groups        String[]
+  resource      String
+  expiresAt     DateTime
+  usedAt        DateTime?
+  grantId       String?
+  createdAt     DateTime @default(now())
+
+  @@index([expiresAt])
+}
+
+model OAuthToken {
+  id        String @id @default(cuid())
+  grantId   String
+  kind      String
+  tokenHash String @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime @default(now())
+  grant     OAuthGrant @relation(fields: [grantId], references: [id], onDelete: Cascade)
+
+  @@index([grantId])
+  @@index([expiresAt])
 }

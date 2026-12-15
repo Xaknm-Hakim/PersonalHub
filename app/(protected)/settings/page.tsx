@@ -4,7 +4,13 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { listApiTokens } from "@/lib/auth/api-tokens";
 import { ApiTokenForm } from "./api-token-form";
-import { revokeApiTokenAction, setGoogleAutomaticSyncAction } from "./actions";
+import {
+  revokeApiTokenAction,
+  revokeRemoteMcpGrantAction,
+  setGoogleAutomaticSyncAction
+} from "./actions";
+import { remoteMcpEnabled } from "@/lib/remote-mcp/config";
+import { listRemoteMcpGrants } from "@/lib/remote-mcp/oauth";
 import { googleIntegrationStatus } from "@/services/integrations/google/service";
 import { googleAutomaticSyncBacklog } from "@/services/integrations/google/auto-sync";
 import {
@@ -113,6 +119,8 @@ export default async function SettingsPage({
     searchParams,
     googleAutomaticSyncBacklog()
   ]);
+  const remoteMcpOn = remoteMcpEnabled();
+  const remoteGrants = remoteMcpOn ? await listRemoteMcpGrants() : [];
   const googleConnected = google?.status === "connected";
   const googleConfigured = googleIntegrationIsConfigured();
   const statusMessage = googleMessage(params);
@@ -269,6 +277,51 @@ export default async function SettingsPage({
             )}
           </CardContent>
         </Card>
+        {remoteMcpOn ? (
+          <Card data-testid="remote-mcp-grants">
+            <CardHeader>
+              <CardTitle>Remote connector access (read-only)</CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              {remoteGrants.length ? (
+                remoteGrants.map((grant) => (
+                  <div key={grant.id} className="rounded-md border p-3 text-sm">
+                    <div className="flex items-start justify-between gap-3">
+                      <div>
+                        <p className="font-medium">{grant.client.name}</p>
+                        <p className="text-muted-foreground">
+                          {grant.groups.join(", ") || "no tools"} · allowed{" "}
+                          {formatTimestamp(grant.createdAt)}
+                        </p>
+                        <p className="text-muted-foreground">
+                          Last used: {formatTimestamp(grant.lastUsedAt)} · ends:{" "}
+                          {formatTimestamp(grant.expiresAt)}
+                        </p>
+                        {grant.revokedAt ? (
+                          <p className="text-destructive">
+                            Revoked {formatTimestamp(grant.revokedAt)}
+                          </p>
+                        ) : null}
+                      </div>
+                      {!grant.revokedAt ? (
+                        <form action={revokeRemoteMcpGrantAction}>
+                          <input type="hidden" name="id" value={grant.id} />
+                          <Button size="sm" variant="destructive">
+                            Revoke
+                          </Button>
+                        </form>
+                      ) : null}
+                    </div>
+                  </div>
+                ))
+              ) : (
+                <p className="text-sm text-muted-foreground">
+                  No connectors have been allowed.
+                </p>
+              )}
+            </CardContent>
+          </Card>
+        ) : null}
       </div>
       <Card className="mt-6">
         <CardHeader>
