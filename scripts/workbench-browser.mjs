@@ -1781,6 +1781,13 @@ const openCapture = async (page) => {
   await page.waitForLoadState("networkidle");
   await headerCapture(page).click();
   await captureDialog(page).waitFor({ state: "visible" });
+  // Focus moves to the title field in the next animation frame. Wait for it, so
+  // checks that read focus right after opening do not race the overlay.
+  await page.waitForFunction(
+    () => document.activeElement?.id === "capture-title-input",
+    undefined,
+    { timeout: 5000 }
+  );
 };
 const submitCapture = async (page) => {
   await captureDialog(page).getByRole("button", { name: "Add task" }).click();
