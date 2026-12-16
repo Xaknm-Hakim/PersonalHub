@@ -76,12 +76,15 @@ type ProjectionSource = {
   id: string;
   title: string;
   status: string;
+  calendarProjectionSkipped: boolean;
 };
 
 function eligibleTask(
   task: ProjectionSource & { dueDate: Date | null }
 ): EligibleItem | null {
-  return task.dueDate && !isTaskClosed(task.status)
+  return task.dueDate &&
+    !task.calendarProjectionSkipped &&
+    !isTaskClosed(task.status)
     ? { type: "task", id: task.id, title: task.title, date: task.dueDate }
     : null;
 }
@@ -89,7 +92,8 @@ function eligibleTask(
 function eligibleAssignment(
   assignment: ProjectionSource & { deadline: Date }
 ): EligibleItem | null {
-  return !isAssignmentClosed(assignment.status)
+  return !assignment.calendarProjectionSkipped &&
+    !isAssignmentClosed(assignment.status)
     ? {
         type: "assignment",
         id: assignment.id,
@@ -382,7 +386,12 @@ function settleChange(change: PendingChange) {
 
 /** The item's current projection target (if eligible) and its managed event (if any). */
 async function changeTarget(change: PendingChange) {
-  const select = { id: true, title: true, status: true } as const;
+  const select = {
+    id: true,
+    title: true,
+    status: true,
+    calendarProjectionSkipped: true
+  } as const;
   const item =
     change.entityType === "task"
       ? await prisma.task

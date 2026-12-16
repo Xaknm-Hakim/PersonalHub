@@ -81,7 +81,7 @@ ${writeOffered ? '<button class="primary" type="submit" name="decision" value="a
 }
 
 const writeNotice = `<hr>
-<p><strong>Read and write access</strong> also lets this connector search every task, assignment, project, note and tag with full text, and <strong>create, change, complete and delete</strong> any of them. Deletions are real. Changes to tasks and assignments reach your Google Calendar within about a minute, and deleting one removes its calendar event. Every change is logged in Settings, where you can undo it. You can pause writes, pause all access, or revoke the connector there at any time, with no restart.</p>`;
+<p><strong>Read and write access</strong> also lets this connector search every task, assignment, project, note and tag with full text, and <strong>create, change, complete and delete</strong> any of them. Deletions are real. Tasks and assignments you create or change in the app reach your Google Calendar within about a minute, and deleting one removes its calendar event. Tasks and assignments created through this connector are not sent to your calendar; the connector writes its own calendar events. Every change is logged in Settings, where you can undo it. You can pause writes, pause all access, or revoke the connector there at any time, with no restart.</p>`;
 
 export function signInPage() {
   return page(

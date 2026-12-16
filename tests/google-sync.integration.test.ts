@@ -152,6 +152,43 @@ describe("manual Google Calendar projection", () => {
     );
   });
 
+  it("does not project tasks and assignments created by a remote agent", async () => {
+    await connectedIntegration();
+    const appTask = await prisma.task.create({
+      data: { title: "App task", dueDate: new Date("2026-10-01") }
+    });
+    const agentTask = await prisma.task.create({
+      data: {
+        title: "Agent task",
+        dueDate: new Date("2026-10-01"),
+        calendarProjectionSkipped: true
+      }
+    });
+    const agentAssignment = await prisma.assignment.create({
+      data: {
+        courseCode: "CS101",
+        courseName: "Systems",
+        title: "Agent assignment",
+        deadline: new Date("2026-10-02"),
+        calendarProjectionSkipped: true
+      }
+    });
+    const google = new FakeGoogle();
+
+    const result = await syncGoogleCalendar(google);
+
+    expect(result).toMatchObject({ created: 1, updated: 0, deleted: 0 });
+    expect(
+      [...google.events.values()].map((event) => event.localEntityId)
+    ).toEqual([appTask.id]);
+    expect(
+      [...google.events.values()].map((event) => event.localEntityId)
+    ).not.toContain(agentTask.id);
+    expect(
+      [...google.events.values()].map((event) => event.localEntityId)
+    ).not.toContain(agentAssignment.id);
+  });
+
   it("updates existing events and removes only no-longer-eligible managed events", async () => {
     await connectedIntegration();
     const task = await prisma.task.create({
