@@ -46,6 +46,7 @@ export const primaryDestinations: readonly WorkbenchDestination[] = [
 
 /** Desktop More dialog: destinations that are not in the rail. Timeline stays reachable here beside the dedicated Plan workspace. */
 export const moreDestinations: readonly WorkbenchDestination[] = [
+  { href: "/self", label: "Self", icon: "today", temporary: false },
   { href: "/tasks", label: "Tasks", icon: "tasks", temporary: false },
   { href: "/timeline", label: "Timeline", icon: "plan", temporary: false },
   {
@@ -64,6 +65,7 @@ export const moreDestinations: readonly WorkbenchDestination[] = [
  * Today and Calendar stay on the bar and are not repeated here.
  */
 export const mobileMoreDestinations: readonly WorkbenchDestination[] = [
+  { href: "/self", label: "Self", icon: "today", temporary: false },
   {
     href: "/inbox",
     label: "Inbox",

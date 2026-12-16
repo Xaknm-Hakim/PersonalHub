@@ -145,6 +145,24 @@ model Tag {
   notes Note[] @relation("NoteTags")
 }
 
+// Daily prayer tracker (Self page). One row per day and prayer, created when the
+// owner ticks a prayer or when its window closes unticked (debtAt). The day is
+// the Malaysian day on which the prayer's adhan falls. Times come from the
+// timetable files in lib/prayer/timetables, not from this table.
+model PrayerRecord {
+  id          String    @id @default(cuid())
+  date        DateTime  @db.Date
+  prayer      String
+  completedAt DateTime?
+  debtAt      DateTime?
+  madeUpAt    DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@unique([date, prayer])
+  @@index([debtAt, madeUpAt])
+}
+
 model Integration {
   id                      String @id @default(cuid())
   provider                String @unique
