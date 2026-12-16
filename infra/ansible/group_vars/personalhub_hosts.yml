@@ -19,6 +19,11 @@ personalhub_database_user: personalhub
 personalhub_time_zone: Asia/Kuala_Lumpur
 # Workbench feature flag for the v5.0 release. Off until the owner enables it.
 personalhub_workbench_enabled: false
+# Daily prayer tracker. Debt starts only from this date (YYYY-MM-DD), passed on
+# the Ansible run so the owner chooses it. Empty keeps debt off. The zone is the
+# JAKIM code whose timetable file lives in lib/prayer/timetables.
+personalhub_prayer_tracking_start: ""
+personalhub_prayer_zone: SGR01
 # Remote MCP connector (OAuth + /mcp, read-only). Off until the owner enables it
 # after reviewing docs/REMOTE-MCP.md.
 personalhub_remote_mcp_enabled: false

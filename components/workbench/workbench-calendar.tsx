@@ -3,6 +3,8 @@ import { CalendarCheck, CheckCircle2, Flag, Target } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Select } from "@/components/ui/select";
 import { FilterBar, filterControl } from "@/components/workbench/filter-bar";
+import { PrayerDaySummary } from "@/components/prayer/prayer-day-summary";
+import { loadPrayerSummaries } from "@/features/prayers/service";
 import { InspectorLayout } from "@/components/workbench/inspector-layout";
 import {
   workbenchCalendarItems,
@@ -171,6 +173,10 @@ export async function WorkbenchCalendar({ params }: { params: Params }) {
     status: status || undefined
   });
   const groups = agendaGroups(agendaDays(view, anchor), events);
+  const prayers = await loadPrayerSummaries(
+    dateOnly(days[0])!,
+    dateOnly(days.at(-1)!)!
+  );
   const label = rangeLabel(view, anchor);
   // Parameters that survive navigation and inspecting: the period and filters.
   const context = {
@@ -323,6 +329,9 @@ export async function WorkbenchCalendar({ params }: { params: Params }) {
                   </Link>
                 </Button>
               </div>
+              <div className="mb-2">
+                <PrayerDaySummary summary={prayers.get(group.key)} />
+              </div>
               {group.items.length === 0 ? (
                 <p className="text-sm text-muted-foreground">
                   Nothing scheduled.
@@ -389,6 +398,9 @@ export async function WorkbenchCalendar({ params }: { params: Params }) {
                     >
                       + Task
                     </Link>
+                  </div>
+                  <div className="mt-2">
+                    <PrayerDaySummary summary={prayers.get(key)} />
                   </div>
                   <div className="mt-2 space-y-1">
                     {shown.map((entry) => (

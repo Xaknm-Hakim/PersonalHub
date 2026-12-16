@@ -41,6 +41,8 @@ services:
       PERSONALHUB_TIME_ZONE: "{{ personalhub_time_zone }}"
       PERSONALHUB_WORKBENCH: "{{ 'true' if personalhub_workbench_enabled else 'false' }}"
       PERSONALHUB_REMOTE_MCP: "{{ 'true' if personalhub_remote_mcp_enabled | default(false) else 'false' }}"
+      PERSONALHUB_PRAYER_ZONE: "{{ personalhub_prayer_zone | default('SGR01') }}"
+      PERSONALHUB_PRAYER_TRACKING_START: "{{ personalhub_prayer_tracking_start | default('') }}"
       PERSONALHUB_REMOTE_MCP_WRITE: "{{ 'true' if personalhub_remote_mcp_write_enabled | default(false) else 'false' }}"
       PERSONALHUB_PUBLIC_ORIGIN: "https://personalhub.studexhub.com"
       PERSONALHUB_GOOGLE_CLIENT_ID: ${PERSONALHUB_GOOGLE_CLIENT_ID:?runtime environment not materialized}

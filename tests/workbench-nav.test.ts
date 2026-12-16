@@ -50,6 +50,7 @@ describe("workbench navigation model", () => {
 
   it("gives the mobile More sheet every module that is not on the bottom bar", () => {
     expect(labels(mobileMoreDestinations)).toEqual([
+      "Self",
       "Inbox",
       "Plan",
       "Projects",
@@ -66,6 +67,7 @@ describe("workbench navigation model", () => {
 
   it("puts the secondary modules under desktop More without repeating the rail", () => {
     expect(labels(moreDestinations)).toEqual([
+      "Self",
       "Tasks",
       "Timeline",
       "Assignments",
@@ -87,8 +89,13 @@ describe("workbench navigation model", () => {
       expect(covered.has(item.href), item.href).toBe(true);
   });
 
-  it("links only to existing routes, plus the Workbench-owned /inbox, /planning and /brainer routes", () => {
-    const workbenchOwned = new Set(["/inbox", "/planning", "/brainer"]);
+  it("links only to existing routes, plus the Workbench-owned /inbox, /planning, /brainer and /self routes", () => {
+    const workbenchOwned = new Set([
+      "/inbox",
+      "/planning",
+      "/brainer",
+      "/self"
+    ]);
     for (const d of [
       ...primaryDestinations,
       ...moreDestinations,
