@@ -15,6 +15,7 @@ def render_compose(
     workbench_enabled: bool = False,
     remote_mcp_enabled: bool = False,
     remote_mcp_write_enabled: bool = False,
+    prayer_tracking_start: str = "",
 ) -> dict:
     rendered = Environment(undefined=StrictUndefined).from_string(
         TEMPLATE.read_text(encoding="utf-8")
@@ -27,6 +28,8 @@ def render_compose(
         personalhub_workbench_enabled=workbench_enabled,
         personalhub_remote_mcp_enabled=remote_mcp_enabled,
         personalhub_remote_mcp_write_enabled=remote_mcp_write_enabled,
+        personalhub_prayer_zone="SGR01",
+        personalhub_prayer_tracking_start=prayer_tracking_start,
     )
     document = yaml.safe_load(rendered)
     if not isinstance(document, dict):
@@ -111,3 +114,12 @@ class ProductionComposeTopologyTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PrayerTrackerConfigTests(unittest.TestCase):
+    def test_prayer_tracking_is_off_by_default_and_follows_the_variables(self) -> None:
+        off = render_compose()["services"]["app"]["environment"]
+        on = render_compose(prayer_tracking_start="2026-12-18")["services"]["app"]["environment"]
+        self.assertEqual(off["PERSONALHUB_PRAYER_TRACKING_START"], "")
+        self.assertEqual(on["PERSONALHUB_PRAYER_TRACKING_START"], "2026-12-18")
+        self.assertEqual(on["PERSONALHUB_PRAYER_ZONE"], "SGR01")
